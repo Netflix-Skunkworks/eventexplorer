@@ -654,6 +654,9 @@ pub const DECODE_MAX_FORMAT_FIELDS: usize = 256;
 // ---------------------------------------------------------------------------
 
 pub const ELLA_RELAY_GLOBAL_SESSION: u64 = 0;
+/// Bits from here up count reuses of a wire session id; a restarted node
+/// numbers its sessions from 1 again.
+pub const ELLA_SESSION_GEN_SHIFT: u32 = 48;
 
 pub const EVT_ELLA_RELAY_INSTANCE_ATTACH: u32 = 0;
 pub const EVT_ELLA_RELAY_NODE_ERROR: u32 = 1;

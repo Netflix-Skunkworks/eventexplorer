@@ -32,6 +32,7 @@ pub fn ingest_ella_relay(
     schema: Option<&ProviderSchema>,
 ) -> bool {
     let r = PayloadReader::new(schema, event_id, data, off, size);
+    let session_id = prof.session_key(provider_id, session_id);
     match event_id {
         EVT_ELLA_RELAY_INSTANCE_ATTACH if r.typed() || size >= 5 => {
             let instance_id = r.u32("instance_id", 0);
@@ -132,8 +133,10 @@ pub fn ingest_ella_relay(
             true
         }
         EVT_ELLA_RELAY_SESSION_CREATE if r.typed() || size >= 69 => {
+            let channel_name = r.cstr("channel_name", 0, 64);
+            let session_id = prof.begin_session(provider_id, session_id, &channel_name);
             let payload = EllaPayload::SessionCreate {
-                channel_name: r.cstr("channel_name", 0, 64),
+                channel_name,
                 version: r.u8("version", 64),
                 instance_id: r.u32("instance_id", if size >= 72 { 68 } else { 65 }),
             };
@@ -1425,6 +1428,53 @@ mod tests {
         let ch = &prof.channels[&(6, 7)];
         assert_eq!(ch.channel_name, "live/1");
         assert_eq!(ch.version, 2);
+    }
+
+    fn session_create(name: &str) -> Vec<u8> {
+        let mut b = Vec::new();
+        put_cstr(&mut b, name, 64);
+        put_u8(&mut b, 2);
+        put_u32(&mut b, 1);
+        b
+    }
+
+    /// A restarted node numbers its sessions from 1 again, so a wire id
+    /// can name a second channel without a SESSION_DESTROY in between.
+    #[test]
+    fn reused_session_id_starts_a_new_channel() {
+        let mut prof = EllaProfile::default();
+        ingest_at(
+            &mut prof,
+            10,
+            4,
+            EVT_ELLA_RELAY_SESSION_CREATE,
+            &session_create("live/a"),
+        );
+        ingest_at(
+            &mut prof,
+            20,
+            4,
+            EVT_ELLA_RELAY_SESSION_CREATE,
+            &session_create("live/b"),
+        );
+        ingest_at(&mut prof, 30, 4, EVT_ELLA_RELAY_SESSION_DESTROY, &[]);
+        let reused = ella_session_key(4, 1);
+        assert_eq!(prof.channels[&(6, 4)].channel_name, "live/a");
+        assert_eq!(prof.channels[&(6, 4)].last_ts, 10);
+        assert_eq!(prof.channels[&(6, reused)].channel_name, "live/b");
+        assert_eq!(prof.channels[&(6, reused)].last_ts, 30);
+        assert_eq!(prof.events[2].session_id, reused);
+        assert_eq!(ella_wire_session(reused), 4);
+
+        // A repeated create for the same channel stays on it.
+        ingest_at(
+            &mut prof,
+            40,
+            4,
+            EVT_ELLA_RELAY_SESSION_CREATE,
+            &session_create("live/b"),
+        );
+        assert_eq!(prof.channels.len(), 2);
     }
 
     #[test]

@@ -462,7 +462,8 @@ fn merge_tcp_samples(dst: &mut TcpSampleProfile, src: TcpSampleProfile) {
     append_by_ts(&mut dst.srtt_samples, srtt_samples, |s| s.ts);
 }
 
-fn merge_ella(dst: &mut EllaProfile, src: EllaProfile) {
+fn merge_ella(dst: &mut EllaProfile, mut src: EllaProfile) {
+    shift_ella_sessions(dst, &mut src);
     let EllaProfile {
         channels,
         events,
@@ -477,6 +478,7 @@ fn merge_ella(dst: &mut EllaProfile, src: EllaProfile) {
         instances,
         roles,
         live_subs,
+        session_gens,
     } = src;
 
     for (key, channel) in channels {
@@ -499,6 +501,69 @@ fn merge_ella(dst: &mut EllaProfile, src: EllaProfile) {
     dst.instances.extend(instances);
     dst.roles.extend(roles);
     dst.live_subs.extend(live_subs);
+    dst.session_gens.extend(session_gens);
+}
+
+/// Renumber `src`'s session generations to follow `dst`'s. A wire id's
+/// first incarnation in `src` continues `dst`'s live one unless it names
+/// another channel.
+fn shift_ella_sessions(dst: &EllaProfile, src: &mut EllaProfile) {
+    let mut offset: FxHashMap<(u16, u64), u64> = FxHashMap::default();
+    for &(pid, sid) in src.channels.keys() {
+        let wire = ella_wire_session(sid);
+        if offset.contains_key(&(pid, wire)) {
+            continue;
+        }
+        let base = dst.session_gens.get(&(pid, wire)).copied().unwrap_or(0);
+        let first = src.channels.get(&(pid, wire));
+        let live = dst.channels.get(&(pid, ella_session_key(wire, base)));
+        let reused =
+            matches!((live, first), (Some(l), Some(f)) if ella_session_reused(l, &f.channel_name));
+        offset.insert((pid, wire), base + u64::from(reused));
+    }
+    offset.retain(|_, n| *n != 0);
+    if offset.is_empty() {
+        return;
+    }
+    let key = |pid: u16, sid: u64| -> u64 {
+        let wire = ella_wire_session(sid);
+        match offset.get(&(pid, wire)) {
+            Some(n) => ella_session_key(wire, (sid >> ELLA_SESSION_GEN_SHIFT) + n),
+            None => sid,
+        }
+    };
+    src.channels = std::mem::take(&mut src.channels)
+        .into_values()
+        .map(|mut c| {
+            c.session_id = key(c.provider_id, c.session_id);
+            ((c.provider_id, c.session_id), c)
+        })
+        .collect();
+    for e in &mut src.events {
+        e.session_id = key(e.provider_id, e.session_id);
+    }
+    for s in &mut src.channel_samples {
+        s.session_id = key(s.provider_id, s.session_id);
+    }
+    for s in &mut src.frame_samples {
+        s.session_id = key(s.provider_id, s.session_id);
+    }
+    for s in &mut src.channel_totals {
+        s.session_id = key(s.provider_id, s.session_id);
+    }
+    for s in &mut src.frame_totals {
+        s.session_id = key(s.provider_id, s.session_id);
+    }
+    src.live_subs = std::mem::take(&mut src.live_subs)
+        .into_iter()
+        .map(|(pid, sid, inst, sub)| (pid, key(pid, sid), inst, sub))
+        .collect();
+    for ((pid, wire), g) in &mut src.session_gens {
+        *g += offset.get(&(*pid, *wire)).copied().unwrap_or(0);
+    }
+    for (&(pid, wire), &n) in &offset {
+        src.session_gens.entry((pid, wire)).or_insert(n);
+    }
 }
 
 /// Fold a later file's view of a channel into the earlier one. A channel
@@ -755,4 +820,53 @@ fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {
     dst.parsed += parsed;
     dst.skipped_other_providers += skipped_other_providers;
     dst.sources.extend(sources);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create(prof: &mut EllaProfile, ts: u64, sid: u64, name: &str) {
+        let mut b = vec![0u8; 64];
+        b[..name.len()].copy_from_slice(name.as_bytes());
+        b.extend_from_slice(&[2, 0, 0, 0, 1, 0, 0, 0]);
+        let n = b.len();
+        assert!(ingest_ella_relay(
+            prof,
+            ts,
+            0,
+            0,
+            6,
+            sid,
+            EVT_ELLA_RELAY_SESSION_CREATE,
+            &b,
+            0,
+            n,
+            None
+        ));
+    }
+
+    /// A later file's replay of a reused id continues that incarnation;
+    /// a fresh create under another name follows it.
+    #[test]
+    fn reused_session_generations_carry_across_files() {
+        let mut dst = EllaProfile::default();
+        create(&mut dst, 10, 4, "live/a");
+        create(&mut dst, 20, 4, "live/b");
+        let mut src = EllaProfile::default();
+        create(&mut src, 30, 4, "live/b");
+        create(&mut src, 40, 4, "live/c");
+        merge_ella(&mut dst, src);
+        let name = |g| {
+            dst.channels[&(6, ella_session_key(4, g))]
+                .channel_name
+                .as_str()
+        };
+        assert_eq!((name(0), name(1), name(2)), ("live/a", "live/b", "live/c"));
+        assert_eq!(dst.channels[&(6, ella_session_key(4, 1))].last_ts, 30);
+        assert_eq!(dst.channels.len(), 3);
+        assert_eq!(dst.session_key(6, 4), ella_session_key(4, 2));
+        let sids: Vec<u64> = dst.events.iter().map(|e| e.session_id >> 48).collect();
+        assert_eq!(sids, [0, 1, 1, 2]);
+    }
 }

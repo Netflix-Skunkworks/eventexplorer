@@ -496,7 +496,7 @@ pub fn cmd_ella_events(prof: &EllaProfile, capture_start: u64, session: Option<u
     let mut n = 0usize;
     for e in &prof.events {
         if let Some(sid) = session {
-            if e.session_id != sid {
+            if ella_wire_session(e.session_id) != sid {
                 continue;
             }
         }
@@ -507,7 +507,7 @@ pub fn cmd_ella_events(prof: &EllaProfile, capture_start: u64, session: Option<u
             "{:>10.6}  {:<8}  {:#x}  {}  {}",
             t,
             prof.node_cli_prefix(e.provider_id),
-            e.session_id,
+            ella_wire_session(e.session_id),
             ella_relay_event_name(e.event_id),
             detail
         );

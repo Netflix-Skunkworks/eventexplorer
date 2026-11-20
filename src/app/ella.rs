@@ -16,7 +16,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::elog_parser::{ELLA_SIDE_DOWNSTREAM, ELLA_SIDE_UPSTREAM};
+use crate::elog_parser::{ella_wire_session, ELLA_SIDE_DOWNSTREAM, ELLA_SIDE_UPSTREAM};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) struct EllaFrameRatioView {
@@ -1420,12 +1420,12 @@ impl EllaChannelViewState {
         let label = info
             .map(|c| {
                 if c.channel_name.is_empty() {
-                    format!("ch#{session_id}")
+                    format!("ch#{}", ella_wire_session(session_id))
                 } else {
                     analysis::ella_channel_short_label(&c.channel_name)
                 }
             })
-            .unwrap_or_else(|| format!("ch#{session_id}"));
+            .unwrap_or_else(|| format!("ch#{}", ella_wire_session(session_id)));
         let full_name = info.map(|c| c.channel_name.clone()).unwrap_or_default();
         let full_name = if full_name.is_empty() || full_name == label {
             String::new()

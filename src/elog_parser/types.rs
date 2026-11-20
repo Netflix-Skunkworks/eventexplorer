@@ -934,9 +934,49 @@ pub struct EllaProfile {
     /// Live `(provider_id, session_id, instance_id, sub_id)` from
     /// SUBSCRIBER_JOIN / SUBSCRIBER_LEAVE.
     pub live_subs: FxHashSet<(u16, u64, u32, u32)>,
+    /// `(provider_id, wire session_id) → generation` of its live incarnation.
+    pub session_gens: FxHashMap<(u16, u64), u64>,
+}
+
+/// The envelope session id, without its reuse generation.
+pub fn ella_wire_session(session_id: u64) -> u64 {
+    session_id & ((1 << ELLA_SESSION_GEN_SHIFT) - 1)
+}
+
+pub fn ella_session_key(wire: u64, generation: u64) -> u64 {
+    wire | generation << ELLA_SESSION_GEN_SHIFT
+}
+
+/// A SESSION_CREATE naming another channel reuses the wire id.
+pub fn ella_session_reused(c: &EllaChannelInfo, channel_name: &str) -> bool {
+    !channel_name.is_empty() && !c.channel_name.is_empty() && c.channel_name != channel_name
 }
 
 impl EllaProfile {
+    /// Live incarnation of wire session `session_id` on `provider_id`.
+    pub fn session_key(&self, provider_id: u16, session_id: u64) -> u64 {
+        if session_id == ELLA_RELAY_GLOBAL_SESSION {
+            return session_id;
+        }
+        let generation = self.session_gens.get(&(provider_id, session_id));
+        ella_session_key(session_id, generation.copied().unwrap_or(0))
+    }
+
+    /// Key for a SESSION_CREATE on `key`: a new incarnation when the id
+    /// already belongs to another channel.
+    pub fn begin_session(&mut self, provider_id: u16, key: u64, channel_name: &str) -> u64 {
+        let Some(c) = self.channels.get(&(provider_id, key)) else {
+            return key;
+        };
+        if !ella_session_reused(c, channel_name) {
+            return key;
+        }
+        let wire = ella_wire_session(key);
+        let generation = self.session_gens.entry((provider_id, wire)).or_insert(0);
+        *generation += 1;
+        ella_session_key(wire, *generation)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.channels.is_empty()
             && self.events.is_empty()
@@ -1094,12 +1134,12 @@ impl EllaProfile {
             .get(&(provider_id, session_id))
             .map(|c| {
                 if c.channel_name.is_empty() {
-                    format!("ch#{session_id}")
+                    format!("ch#{}", ella_wire_session(session_id))
                 } else {
                     c.channel_name.clone()
                 }
             })
-            .unwrap_or_else(|| format!("ch#{session_id}"))
+            .unwrap_or_else(|| format!("ch#{}", ella_wire_session(session_id)))
     }
 }
 
