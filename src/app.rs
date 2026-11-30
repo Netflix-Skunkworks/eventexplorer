@@ -469,6 +469,9 @@ pub struct EventExplorerApp {
     /// Most-recently-opened captures, newest first. Each entry is the
     /// file set it was opened as, so a rolled capture reopens whole.
     recent_files: Vec<Vec<PathBuf>>,
+    /// mtime of the list `recent_files` was last read from.
+    #[cfg(not(target_arch = "wasm32"))]
+    recent_files_mtime: Option<std::time::SystemTime>,
     /// Files of the in-flight load, promoted into `recent_files` once it
     /// succeeds.
     loading_paths: Vec<PathBuf>,

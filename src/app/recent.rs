@@ -14,6 +14,8 @@
 
 #[allow(unused_imports)]
 use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
 
 // ---------------------------------------------------------------------------
 // Recent files persistence
@@ -25,7 +27,7 @@ use super::*;
 // and resets on reload). A future improvement would be to persist via
 // eframe's `Storage` (localStorage on web).
 
-pub const MAX_RECENT_FILES: usize = 10;
+pub const MAX_RECENT_FILES: usize = 25;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn recent_files_path() -> Option<PathBuf> {
@@ -41,10 +43,14 @@ const GROUP_SEPARATOR: char = '\t';
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_recent_files() -> Vec<Vec<PathBuf>> {
-    let Some(path) = recent_files_path() else {
-        return Vec::new();
-    };
-    let Ok(content) = std::fs::read_to_string(&path) else {
+    recent_files_path()
+        .map(|path| load_recent_files_from(&path))
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_recent_files_from(path: &Path) -> Vec<Vec<PathBuf>> {
+    let Ok(content) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
     content
@@ -68,6 +74,16 @@ pub fn load_recent_files() -> Vec<Vec<PathBuf>> {
         .collect()
 }
 
+/// Modification time of the recent-files list, so a window can pick up
+/// entries other windows saved since it last read the list.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn recent_files_mtime() -> Option<std::time::SystemTime> {
+    std::fs::metadata(recent_files_path()?)
+        .ok()?
+        .modified()
+        .ok()
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn load_recent_files() -> Vec<Vec<PathBuf>> {
     Vec::new()
@@ -75,9 +91,13 @@ pub fn load_recent_files() -> Vec<Vec<PathBuf>> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_recent_files(files: &[Vec<PathBuf>]) {
-    let Some(path) = recent_files_path() else {
-        return;
-    };
+    if let Some(path) = recent_files_path() {
+        save_recent_files_to(&path, files);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_recent_files_to(path: &Path, files: &[Vec<PathBuf>]) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -93,7 +113,7 @@ pub fn save_recent_files(files: &[Vec<PathBuf>]) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let _ = std::fs::write(&path, content);
+    let _ = std::fs::write(path, content);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -807,6 +827,45 @@ pub async fn decompress_gzip_yielding(
     Ok(parts)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn add_recent_capture(recent_files: &mut Vec<Vec<PathBuf>>, paths: Vec<PathBuf>) {
+    if let Some(path) = recent_files_path() {
+        add_recent_capture_at(&path, recent_files, paths);
+    }
+}
+
+/// Puts |paths| at the head of the list saved at |list_path|, keeping the
+/// entries other windows saved there. Local paths are stored absolute so the
+/// entry reopens from any working directory.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_recent_capture_at(
+    list_path: &Path,
+    recent_files: &mut Vec<Vec<PathBuf>>,
+    paths: Vec<PathBuf>,
+) {
+    if paths.is_empty() {
+        return;
+    }
+    let paths: Vec<PathBuf> = paths.into_iter().map(absolute_capture_path).collect();
+    let mut merged = load_recent_files_from(list_path);
+    merged.retain(|group| group != &paths);
+    merged.insert(0, paths);
+    merged.truncate(MAX_RECENT_FILES);
+    save_recent_files_to(list_path, &merged);
+    *recent_files = merged;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn absolute_capture_path(path: PathBuf) -> PathBuf {
+    if elog_parser::is_remote_path(&path.to_string_lossy()).is_some() {
+        return path;
+    }
+    std::fs::canonicalize(&path)
+        .or_else(|_| std::path::absolute(&path))
+        .unwrap_or(path)
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn add_recent_capture(recent_files: &mut Vec<Vec<PathBuf>>, paths: Vec<PathBuf>) {
     if paths.is_empty() {
         return;
@@ -876,5 +935,54 @@ mod processes_preferences_tests {
 
         let smaller = parse_processes_preferences("stack_font_size=6");
         assert_eq!(smaller.stack_font_size, 6.0);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod recent_files_tests {
+    use super::*;
+
+    fn touch(dir: &Path, name: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, b"x").unwrap();
+        p
+    }
+
+    #[test]
+    fn add_keeps_entries_saved_by_another_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("recent_files.txt");
+        let a = touch(dir.path(), "a.elog");
+        let b = touch(dir.path(), "b.elog");
+        let mut first_window = Vec::new();
+        let mut second_window = Vec::new();
+        add_recent_capture_at(&list, &mut first_window, vec![a.clone()]);
+        add_recent_capture_at(&list, &mut second_window, vec![b.clone()]);
+        let a = std::fs::canonicalize(a).unwrap();
+        let b = std::fs::canonicalize(b).unwrap();
+        assert_eq!(second_window, vec![vec![b.clone()], vec![a.clone()]]);
+        assert_eq!(load_recent_files_from(&list), vec![vec![b], vec![a]]);
+    }
+
+    #[test]
+    fn add_stores_relative_paths_absolute() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("recent_files.txt");
+        let a = touch(dir.path(), "a.elog");
+        let cwd = std::env::current_dir().unwrap();
+        let rel = pathdiff_from(&cwd, &a);
+        let mut recent = Vec::new();
+        add_recent_capture_at(&list, &mut recent, vec![rel]);
+        assert_eq!(recent, vec![vec![std::fs::canonicalize(&a).unwrap()]]);
+        assert!(recent[0][0].is_absolute());
+    }
+
+    // |target| relative to |base|, through the filesystem root.
+    fn pathdiff_from(base: &Path, target: &Path) -> PathBuf {
+        let mut rel = PathBuf::new();
+        for _ in base.components().skip(1) {
+            rel.push("..");
+        }
+        rel.join(target.strip_prefix("/").unwrap())
     }
 }

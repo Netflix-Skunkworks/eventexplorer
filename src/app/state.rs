@@ -546,6 +546,8 @@ impl EventExplorerApp {
             cpu_zoom_session: true,
             view: View::NoFile,
             recent_files: load_recent_files(),
+            #[cfg(not(target_arch = "wasm32"))]
+            recent_files_mtime: recent_files_mtime(),
             loading_paths: Vec::new(),
             open_error: None,
             active_tab: Tab::Aggregate,
@@ -2487,6 +2489,14 @@ impl EventExplorerApp {
             self.show_dark_checkbox(ui);
         });
 
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mtime = recent_files_mtime();
+            if mtime != self.recent_files_mtime {
+                self.recent_files = load_recent_files();
+                self.recent_files_mtime = mtime;
+            }
+        }
         let has_recent = !self.recent_files.is_empty();
         let top_space = if has_recent { 0.08 } else { 0.14 };
         let weak = ui.visuals().weak_text_color();
