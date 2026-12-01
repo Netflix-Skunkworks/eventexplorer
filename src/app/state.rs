@@ -6423,7 +6423,8 @@ impl EventExplorerApp {
                             size_cdf_resp = {
                                 let y_axis = AxisHints::new_y()
                                     .label(RichText::new("Size (Bytes)").size(14.0))
-                                    .max_digits(6);
+                                    .max_digits(6)
+                                    .formatter(si_y_formatter);
                                 let mut plot = Plot::new(&ids[4])
                                     .id(egui::Id::new(ids[4].as_str()))
                                     .height(if_cursor.plot_h(ui))

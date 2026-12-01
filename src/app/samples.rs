@@ -56,6 +56,30 @@ fn fmt_axis_num(v: f64) -> String {
     }
 }
 
+/// Y tick label in K/M/G/T units chosen so the visible range's peak
+/// prints below 1000. Every tick on an axis shares one unit.
+pub(crate) fn fmt_si_tick(v: f64, range: &std::ops::RangeInclusive<f64>) -> String {
+    let peak = range.start().abs().max(range.end().abs());
+    let (div, suffix) = [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "K")]
+        .into_iter()
+        .find(|&(d, _)| peak >= d)
+        .unwrap_or((1.0, ""));
+    format!("{}{suffix}", fmt_axis_num(v / div))
+}
+
+/// [`fmt_si_tick`] with the "0" tick suppressed.
+pub(crate) fn si_y_formatter(
+    mark: GridMark,
+    _digits: usize,
+    range: &std::ops::RangeInclusive<f64>,
+) -> String {
+    if mark.value.abs() < 1e-9 {
+        String::new()
+    } else {
+        fmt_si_tick(mark.value, range)
+    }
+}
+
 /// Shared y-axis for the Aggregate tab's stacked panels. Every panel
 /// reserves the same 6-digit gutter so their plot areas share one left
 /// edge and print their y tick numbers there (just like the CPU strip
@@ -77,12 +101,12 @@ fn agg_y_axis_scaled(label: &str, scale: f64) -> AxisHints {
         .label(RichText::new(label).size(12.0))
         .max_digits(MAIN_Y_DIGITS)
         .label_spacing(egui::Rangef::new(16.0, 48.0))
-        .formatter(move |mark, _digits, _range| {
+        .formatter(move |mark, _digits, range| {
             let shown = mark.value * scale;
             if shown.abs() < 1e-9 {
                 String::new()
             } else {
-                fmt_axis_num(shown)
+                fmt_si_tick(shown, &(range.start() * scale..=range.end() * scale))
             }
         })
 }
@@ -3465,5 +3489,21 @@ mod bucket_share_tests {
         };
         let got = stack_bucket_shares(&stack, 0, 0.0, 1.0, 2);
         assert_eq!(got, vec![(1, 87.5), (0, 12.5)]);
+    }
+}
+
+#[cfg(test)]
+mod si_tick_tests {
+    use super::fmt_si_tick;
+
+    #[test]
+    fn ticks_share_the_peak_unit() {
+        let r = 0.0..=130_000.0;
+        assert_eq!(fmt_si_tick(120_000.0, &r), "120K");
+        assert_eq!(fmt_si_tick(40_000.0, &r), "40K");
+        assert_eq!(fmt_si_tick(2_500.0, &(0.0..=3_000.0)), "2.5K");
+        assert_eq!(fmt_si_tick(1_500_000.0, &(0.0..=2e6)), "1.5M");
+        assert_eq!(fmt_si_tick(800.0, &(0.0..=999.0)), "800");
+        assert_eq!(fmt_si_tick(0.25, &(0.0..=1.0)), "0.25");
     }
 }

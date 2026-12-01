@@ -932,7 +932,8 @@ impl PlotViewState {
     ) -> Plot {
         let y_axis = AxisHints::new_y()
             .label(RichText::new(label).size(14.0))
-            .max_digits(6);
+            .max_digits(6)
+            .formatter(si_y_formatter);
         let (x_lo, x_hi, x_auto) = self.time_axis.seed(self.x_min, self.x_max);
         let mut plot = Plot::new(id)
             .id(egui::Id::new(id))
