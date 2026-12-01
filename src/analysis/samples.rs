@@ -7916,6 +7916,8 @@ mod tests {
                     reason: 1,
                     instance_id: 0,
                     subscribers: 0,
+                    late_packets: 0,
+                    late_bytes: 0,
                 },
             ),
         ];
@@ -8475,6 +8477,8 @@ mod tests {
                     reason: 1,
                     instance_id: 0,
                     subscribers: 0,
+                    late_packets: 0,
+                    late_bytes: 0,
                 },
             ),
         ];
@@ -10818,6 +10822,8 @@ mod tests {
                     reason: 1,
                     instance_id: 2,
                     subscribers: 1,
+                    late_packets: 0,
+                    late_bytes: 0,
                 },
             ),
         ];
@@ -10951,6 +10957,8 @@ mod tests {
                 reason: 1,
                 instance_id: 2,
                 subscribers: 1,
+                late_packets: 0,
+                late_bytes: 0,
             },
         ));
         let stack = build_ella_subscription_stack(&prof, 0);

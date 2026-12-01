@@ -697,6 +697,8 @@ pub enum EllaPayload {
         reason: u8,
         instance_id: u32,
         subscribers: u32,
+        late_packets: u64,
+        late_bytes: u64,
     },
     ChannelIdAssigned {
         instance_id: u32,

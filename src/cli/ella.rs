@@ -42,8 +42,10 @@ fn payload_detail(p: &EllaPayload) -> String {
             reason,
             instance_id,
             subscribers,
+            late_packets,
+            late_bytes,
         } => format!(
-            "reason={} instance={instance_id} subs={subscribers}",
+            "reason={} instance={instance_id} subs={subscribers} late_packets={late_packets} late_bytes={late_bytes}",
             ella_destroy_reason_name(*reason)
         ),
         EllaPayload::ChannelIdAssigned {

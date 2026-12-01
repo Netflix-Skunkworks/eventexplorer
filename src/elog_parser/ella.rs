@@ -227,6 +227,8 @@ pub fn ingest_ella_relay(
                 reason: r.u8("reason", 0),
                 instance_id: r.u32("instance_id", if packed { 1 } else { 4 }),
                 subscribers: r.u32("subscribers", if packed { 5 } else { 8 }),
+                late_packets: r.u64("late_packets", if packed { 9 } else { 16 }),
+                late_bytes: r.u64("late_bytes", if packed { 17 } else { 24 }),
             };
             push_event(
                 prof,
@@ -1292,6 +1294,7 @@ fn apply_to_channel(
             reason,
             instance_id,
             subscribers,
+            ..
         } => {
             entry.destroy_reason = Some(*reason);
             entry.last_subscribers = *subscribers;

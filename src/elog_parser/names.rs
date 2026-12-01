@@ -392,6 +392,7 @@ pub fn ella_lifecycle_state_name(v: u8) -> &'static str {
         ELLA_LIFECYCLE_RETIRE_ARMED => "RETIRE_ARMED",
         ELLA_LIFECYCLE_LEAVE_DEFERRED => "LEAVE_DEFERRED",
         ELLA_LIFECYCLE_CANCELLED => "CANCELLED",
+        ELLA_LIFECYCLE_CLOSED => "CLOSED",
         _ => "?",
     }
 }
