@@ -8,6 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Decode ELLA `HISTORY_PREFETCH` (300) and `HISTORY_SEND` (301), the
+  origin's history ring prefetches and per-pass sent/miss masks;
+  `elog_cli ellaevents` prints them.
+
 - ELLA history (replay) channels, named `<live>&r=N`, nest under their
   live channel in the Fanout channel table and `elog_cli ella`, with new
   Joins / Sent / Frames columns. The Trace info popup and `elog_cli ella`

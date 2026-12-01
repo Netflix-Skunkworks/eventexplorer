@@ -1307,6 +1307,8 @@ pub fn ella_relay_has_hardcoded_decoder(event_id: u32) -> bool {
             | EVT_ELLA_RELAY_FRAME_RELAY
             | EVT_ELLA_RELAY_OBJECT_STATE
             | EVT_ELLA_RELAY_OBJECT_TIMING
+            | EVT_ELLA_RELAY_HISTORY_PREFETCH
+            | EVT_ELLA_RELAY_HISTORY_SEND
     )
 }
 
@@ -1924,6 +1926,40 @@ pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("signature_duration_us", 24, 4),
             ExpectedField::new("encode_duration_us", 28, 4),
             ExpectedField::new("enqueue_duration_us", 32, 4),
+        ],
+    },
+    ExpectedEvent {
+        event_id: EVT_ELLA_RELAY_HISTORY_PREFETCH,
+        fields: &[
+            ExpectedField::new("phase", 0, 1),
+            ExpectedField::new("instance_id", 1, 4),
+            ExpectedField::new("stream_id", 5, 4),
+            ExpectedField::new("encode_group_id", 9, 4),
+            ExpectedField::new("history_count", 13, 1),
+            ExpectedField::new("live_edge", 14, 4),
+            ExpectedField::new("segment_lo", 18, 4),
+            ExpectedField::new("segment_hi", 22, 4),
+            ExpectedField::new("latency_us", 26, 4),
+            ExpectedField::new("http_code", 30, 2),
+            ExpectedField::new("stream_name_len", 32, 1),
+            ExpectedField::varlen("stream_name", 33),
+        ],
+    },
+    ExpectedEvent {
+        event_id: EVT_ELLA_RELAY_HISTORY_SEND,
+        fields: &[
+            ExpectedField::new("instance_id", 0, 4),
+            ExpectedField::new("stream_id", 4, 4),
+            ExpectedField::new("encode_group_id", 8, 4),
+            ExpectedField::new("object_id", 12, 4),
+            ExpectedField::new("history_count", 16, 1),
+            ExpectedField::new("late_prefetch", 17, 1),
+            ExpectedField::new("sent_mask", 18, 4),
+            ExpectedField::new("miss_mask", 22, 4),
+            ExpectedField::new("oldest_object_id", 26, 4),
+            ExpectedField::new("oldest_segment", 30, 4),
+            ExpectedField::new("newest_object_id", 34, 4),
+            ExpectedField::new("newest_segment", 38, 4),
         ],
     },
 ];

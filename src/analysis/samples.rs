@@ -4148,6 +4148,8 @@ fn payload_instance_id(p: &EllaPayload) -> Option<u32> {
         | EllaPayload::ObjectTiming { instance_id, .. }
         | EllaPayload::FrameSent { instance_id, .. }
         | EllaPayload::FrameRelay { instance_id, .. }
+        | EllaPayload::HistoryPrefetch { instance_id, .. }
+        | EllaPayload::HistorySend { instance_id, .. }
         | EllaPayload::ChannelError { instance_id, .. }
         | EllaPayload::RelayError { instance_id, .. } => Some(*instance_id),
         EllaPayload::SessionDestroy
@@ -4310,6 +4312,31 @@ fn channel_event_detail(p: &EllaPayload) -> String {
             ..
         } => {
             format!("slot {boundary_index}  {packets} pkts  first pn {first_packet}  wire {wire_send_us} us  recv {recv_us} us  fwd {fwd_us} us")
+        }
+        EllaPayload::HistoryPrefetch {
+            phase,
+            history_count,
+            segment_lo,
+            segment_hi,
+            latency_us,
+            http_code,
+            ..
+        } => {
+            format!(
+                "{}  H {history_count}  segments {segment_lo}-{segment_hi}  {latency_us} us  http {http_code}",
+                ella_prefetch_phase_name(*phase)
+            )
+        }
+        EllaPayload::HistorySend {
+            object_id,
+            history_count,
+            sent_mask,
+            miss_mask,
+            ..
+        } => {
+            format!(
+                "object {object_id}  H {history_count}  sent 0x{sent_mask:x}  miss 0x{miss_mask:x}"
+            )
         }
         EllaPayload::RelayError {
             code,
@@ -7814,6 +7841,8 @@ mod tests {
             EllaPayload::ObjectTiming { .. } => EVT_ELLA_RELAY_OBJECT_TIMING,
             EllaPayload::FrameSent { .. } => EVT_ELLA_RELAY_FRAME_SENT,
             EllaPayload::FrameRelay { .. } => EVT_ELLA_RELAY_FRAME_RELAY,
+            EllaPayload::HistoryPrefetch { .. } => EVT_ELLA_RELAY_HISTORY_PREFETCH,
+            EllaPayload::HistorySend { .. } => EVT_ELLA_RELAY_HISTORY_SEND,
             EllaPayload::RelayError { .. } => EVT_ELLA_RELAY_NODE_ERROR,
         }
     }

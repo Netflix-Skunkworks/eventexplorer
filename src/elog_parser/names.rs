@@ -359,6 +359,8 @@ pub fn ella_relay_event_name(id: u32) -> &'static str {
         EVT_ELLA_RELAY_FRAME_TOTALS => "FRAME_TOTALS",
         EVT_ELLA_RELAY_OBJECT_STATE => "OBJECT_STATE",
         EVT_ELLA_RELAY_OBJECT_TIMING => "OBJECT_TIMING",
+        EVT_ELLA_RELAY_HISTORY_PREFETCH => "HISTORY_PREFETCH",
+        EVT_ELLA_RELAY_HISTORY_SEND => "HISTORY_SEND",
         EVT_ELLA_RELAY_FRAME_SENT => "FRAME_SENT",
         EVT_ELLA_RELAY_FRAME_RELAY => "FRAME_RELAY",
         _ => "UNKNOWN",
@@ -458,6 +460,16 @@ pub fn ella_object_state_name(v: u8) -> &'static str {
         ELLA_OBJECT_STARTED => "STARTED",
         ELLA_OBJECT_COMPLETED => "COMPLETED",
         ELLA_OBJECT_ABANDONED => "ABANDONED",
+        _ => "?",
+    }
+}
+
+pub fn ella_prefetch_phase_name(v: u8) -> &'static str {
+    match v {
+        0 => "STARTED",
+        1 => "COMPLETED",
+        2 => "FAILED",
+        3 => "ABANDONED",
         _ => "?",
     }
 }

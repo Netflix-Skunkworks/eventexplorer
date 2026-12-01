@@ -766,6 +766,36 @@ pub enum EllaPayload {
         encode_duration_us: u32,
         enqueue_duration_us: u32,
     },
+    /// Origin history ring prefetch: one STARTED over the range, then one
+    /// completion per segment (`HISTORY` keyword).
+    HistoryPrefetch {
+        phase: u8,
+        instance_id: u32,
+        stream_id: u32,
+        encode_group_id: u32,
+        history_count: u8,
+        live_edge: u32,
+        segment_lo: u32,
+        segment_hi: u32,
+        latency_us: u32,
+        http_code: u16,
+        stream_name: String,
+    },
+    /// One encode pass's history sends; bit r of a mask is channel r=r.
+    HistorySend {
+        instance_id: u32,
+        stream_id: u32,
+        encode_group_id: u32,
+        object_id: u32,
+        history_count: u8,
+        late_prefetch: bool,
+        sent_mask: u32,
+        miss_mask: u32,
+        oldest_object_id: u32,
+        oldest_segment: u32,
+        newest_object_id: u32,
+        newest_segment: u32,
+    },
     FrameSent {
         instance_id: u32,
         object_id: u32,

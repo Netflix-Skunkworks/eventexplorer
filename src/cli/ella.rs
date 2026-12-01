@@ -133,6 +133,39 @@ fn payload_detail(p: &EllaPayload) -> String {
         } => format!(
             "instance={instance_id} object={object_id} first_pn={first_packet} sent={packets_sent}/{packets_total} unsent={packets_unsent} late_us={start_lateness_us} sign_us={signature_duration_us} encode_us={encode_duration_us} enqueue_us={enqueue_duration_us}"
         ),
+        EllaPayload::HistoryPrefetch {
+            phase,
+            instance_id,
+            stream_id,
+            encode_group_id,
+            history_count,
+            live_edge,
+            segment_lo,
+            segment_hi,
+            latency_us,
+            http_code,
+            stream_name,
+        } => format!(
+            "{} instance={instance_id} stream={stream_id} group={encode_group_id} H={history_count} edge={live_edge} segments={segment_lo}-{segment_hi} latency_us={latency_us} http={http_code} name={stream_name}",
+            ella_prefetch_phase_name(*phase)
+        ),
+        EllaPayload::HistorySend {
+            instance_id,
+            stream_id,
+            encode_group_id,
+            object_id,
+            history_count,
+            late_prefetch,
+            sent_mask,
+            miss_mask,
+            oldest_object_id,
+            oldest_segment,
+            newest_object_id,
+            newest_segment,
+        } => format!(
+            "instance={instance_id} stream={stream_id} group={encode_group_id} object={object_id} H={history_count} late_prefetch={} sent=0x{sent_mask:x} miss=0x{miss_mask:x} oldest={oldest_object_id}/{oldest_segment} newest={newest_object_id}/{newest_segment}",
+            *late_prefetch as u8
+        ),
         EllaPayload::FrameSent {
             instance_id,
             object_id,

@@ -756,6 +756,58 @@ pub fn ingest_ella_relay(
             );
             true
         }
+        EVT_ELLA_RELAY_HISTORY_PREFETCH if r.typed() || size >= 33 => {
+            let name_len = r.u8("stream_name_len", 32) as usize;
+            push_event(
+                prof,
+                ts,
+                cpu,
+                tid,
+                provider_id,
+                session_id,
+                event_id,
+                EllaPayload::HistoryPrefetch {
+                    phase: r.u8("phase", 0),
+                    instance_id: r.u32("instance_id", 1),
+                    stream_id: r.u32("stream_id", 5),
+                    encode_group_id: r.u32("encode_group_id", 9),
+                    history_count: r.u8("history_count", 13),
+                    live_edge: r.u32("live_edge", 14),
+                    segment_lo: r.u32("segment_lo", 18),
+                    segment_hi: r.u32("segment_hi", 22),
+                    latency_us: r.u32("latency_us", 26),
+                    http_code: r.u16("http_code", 30),
+                    stream_name: r.text("stream_name", 33, name_len),
+                },
+            );
+            true
+        }
+        EVT_ELLA_RELAY_HISTORY_SEND if r.typed() || size >= 42 => {
+            push_event(
+                prof,
+                ts,
+                cpu,
+                tid,
+                provider_id,
+                session_id,
+                event_id,
+                EllaPayload::HistorySend {
+                    instance_id: r.u32("instance_id", 0),
+                    stream_id: r.u32("stream_id", 4),
+                    encode_group_id: r.u32("encode_group_id", 8),
+                    object_id: r.u32("object_id", 12),
+                    history_count: r.u8("history_count", 16),
+                    late_prefetch: r.u8("late_prefetch", 17) != 0,
+                    sent_mask: r.u32("sent_mask", 18),
+                    miss_mask: r.u32("miss_mask", 22),
+                    oldest_object_id: r.u32("oldest_object_id", 26),
+                    oldest_segment: r.u32("oldest_segment", 30),
+                    newest_object_id: r.u32("newest_object_id", 34),
+                    newest_segment: r.u32("newest_segment", 38),
+                },
+            );
+            true
+        }
         EVT_ELLA_RELAY_FRAME_SENT if r.typed() || size >= 38 => {
             push_event(
                 prof,
@@ -1560,6 +1612,70 @@ mod tests {
                 instance_id: 3,
                 detail: 5,
                 requested: 8,
+            }
+        ));
+    }
+
+    #[test]
+    fn packed_history_offsets() {
+        let mut prof = EllaProfile::default();
+        let mut b = Vec::new();
+        b.push(0);
+        for v in [1u32, 2, 3] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.push(8);
+        for v in [100u32, 92, 99, 0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&0u16.to_le_bytes());
+        b.push(4);
+        b.extend_from_slice(b"/1/2");
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_HISTORY_PREFETCH, &b));
+        match &prof.events[0].payload {
+            EllaPayload::HistoryPrefetch {
+                phase,
+                instance_id,
+                stream_id,
+                encode_group_id,
+                history_count,
+                live_edge,
+                segment_lo,
+                segment_hi,
+                stream_name,
+                ..
+            } => {
+                assert_eq!(*phase, 0);
+                assert_eq!((*instance_id, *stream_id, *encode_group_id), (1, 2, 3));
+                assert_eq!(*history_count, 8);
+                assert_eq!((*live_edge, *segment_lo, *segment_hi), (100, 92, 99));
+                assert_eq!(stream_name, "/1/2");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let mut b = Vec::new();
+        for v in [1u32, 2, 3, 100] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.push(8);
+        b.push(1);
+        for v in [0xf0u32, 0x1, 95, 95, 98, 98] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(b.len(), 42);
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_HISTORY_SEND, &b));
+        assert!(matches!(
+            prof.events[1].payload,
+            EllaPayload::HistorySend {
+                object_id: 100,
+                history_count: 8,
+                late_prefetch: true,
+                sent_mask: 0xf0,
+                miss_mask: 0x1,
+                oldest_object_id: 95,
+                newest_segment: 98,
+                ..
             }
         ));
     }
