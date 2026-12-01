@@ -4364,7 +4364,28 @@ fn series_peak(data: &[[f64; 2]]) -> f64 {
     data.iter().map(|p| p[1]).fold(0.0, f64::max)
 }
 
-fn sum_step_series(parts: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
+/// Downstream subscribers summed over a Fanout node's instances, or its
+/// per-title occupancy stack when the node has no sampled totals.
+pub fn ella_external_subscribers(
+    relay: &EllaRelayPlotData,
+    stack: &EllaSubStackData,
+) -> Vec<[f64; 2]> {
+    let mut parts: Vec<Vec<[f64; 2]>> = relay
+        .subscribers
+        .iter()
+        .filter(|s| s.label == "External" || s.label.starts_with("downstream "))
+        .map(|s| s.data.clone())
+        .collect();
+    if parts.is_empty() {
+        parts = stack.series.iter().map(|s| s.data.clone()).collect();
+    }
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    sum_step_series(&parts)
+}
+
+pub fn sum_step_series(parts: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
     if parts.len() == 1 {
         return parts[0].clone();
     }

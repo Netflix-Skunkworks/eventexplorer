@@ -54,6 +54,9 @@ pub struct EllaSamplesViewState {
     /// Widget slots whose default-hidden legend entries are applied.
     /// Per slot because split catalog rows draw on separate frames.
     pub(crate) legend_inited: HashSet<String>,
+    /// Downstream subscribers summed over relay / server nodes.
+    pub(crate) relay_subs_total: Vec<[f64; 2]>,
+    pub(crate) server_subs_total: Vec<[f64; 2]>,
 }
 
 /// Relay catalog entry includes unlabeled nodes.
@@ -258,9 +261,26 @@ impl EllaSamplesViewState {
                 title_colors,
             });
         }
+        let subs_total = |role: EllaNodeRole| {
+            let parts: Vec<Vec<[f64; 2]>> = nodes
+                .iter()
+                .filter(|n| ella_catalog_role_matches(role, n.role))
+                .map(|n| analysis::ella_external_subscribers(&n.relay, &n.stack))
+                .filter(|d| !d.is_empty())
+                .collect();
+            if parts.is_empty() {
+                Vec::new()
+            } else {
+                analysis::sum_step_series(&parts)
+            }
+        };
+        let relay_subs_total = subs_total(EllaNodeRole::Relay);
+        let server_subs_total = subs_total(EllaNodeRole::Server);
         Self {
             nodes,
             multi,
+            relay_subs_total,
+            server_subs_total,
             subs_view: EllaSubsView::PerChannel,
             dn_agg: EllaDownstreamAgg::Sum,
             settle_frames: SETTLE_FRAMES,
@@ -1513,6 +1533,60 @@ impl EllaChannelViewState {
 }
 
 impl EventExplorerApp {
+    /// Established TCP connections next to Fanout relay and server
+    /// downstream subscribers on one shared y axis.
+    pub(crate) fn network_peers_section(&mut self, ui: &mut egui::Ui, cursor: &mut SysCursor) {
+        let x_max = self
+            .aggregate
+            .as_ref()
+            .map(|a| a.time_max.max(1.0))
+            .unwrap_or(1.0);
+        let seed = self.agg_time_axis.seed(0.0, x_max);
+        self.agg_time_axis.apply(ui.ctx(), "network_peers_plot");
+        if !self.ella_fanout_ids.is_empty() {
+            self.ensure_ella_samples_view(ui);
+        }
+        let empty: &[[f64; 2]] = &[];
+        let tcp = self
+            .aggregate
+            .as_ref()
+            .map_or(empty, |a| a.tcp_states.estab.as_slice());
+        let (relay, server) = self.ella_samples_view.as_ref().map_or((empty, empty), |v| {
+            (
+                v.relay_subs_total.as_slice(),
+                v.server_subs_total.as_slice(),
+            )
+        });
+        let mut lines: Vec<PlotLine<'_>> = Vec::new();
+        for (name, color, data) in [
+            ("TCP Established", COLOR_TCP_ESTAB, tcp),
+            ("Fanout Relay Subscribers", series_color(0), relay),
+            ("Fanout Server Subscribers", series_color(1), server),
+        ] {
+            if !data.is_empty() {
+                lines.push(PlotLine {
+                    name: name.to_string(),
+                    color,
+                    data,
+                });
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.strong(RichText::new("Network Peers by Transport").size(14.0));
+        draw_series_plot(
+            ui,
+            "network_peers_plot",
+            "Peers",
+            cursor.panel_h,
+            &lines,
+            cursor,
+            seed,
+        );
+    }
+
     fn ensure_ella_samples_view(&mut self, ui: &mut egui::Ui) -> &mut EllaSamplesViewState {
         if self.ella_samples_view.is_none() {
             let t0 = self

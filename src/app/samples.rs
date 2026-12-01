@@ -1985,15 +1985,11 @@ impl EventExplorerApp {
             .as_ref()
             .is_some_and(|s| !s.agg.completions.is_empty() || !s.agg.samples.is_empty());
 
+        if !has_tcp && !has_nginx {
+            return;
+        }
         ui.add_space(6.0);
         ui.strong(RichText::new("HTTP Responses Per Second").size(14.0));
-        if !has_tcp && !has_nginx {
-            ui.label(
-                RichText::new("No HTTP responses in this capture.")
-                    .size(12.0)
-                    .color(Color32::from_gray(180)),
-            );
-        }
 
         let tcp_series = self
             .tcp_samples_view

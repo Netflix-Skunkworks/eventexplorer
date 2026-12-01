@@ -4158,6 +4158,7 @@ impl EventExplorerApp {
                 }
                 PlotId::HttpRps => self.http_rps_section(ui, &mut cursor),
                 PlotId::HttpLatency => self.http_latency_section(ui, &mut cursor),
+                PlotId::NetworkPeers => self.network_peers_section(ui, &mut cursor),
                 PlotId::TcpStates => self.draw_tcp_states_section(ui, &mut cursor),
                 PlotId::ConnRate => self.conn_rate_section(ui, &mut cursor),
                 PlotId::TcpGoodput => self.tcp_goodput_section(ui, &mut cursor),

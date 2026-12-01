@@ -39,6 +39,7 @@ pub(crate) enum PlotId {
     NetworkRx,
     HttpRps,
     HttpLatency,
+    NetworkPeers,
     TcpStates,
     ConnRate,
     TcpGoodput,
@@ -112,6 +113,7 @@ impl PlotId {
             Self::NetworkRx => "Network RX",
             Self::HttpRps => "HTTP Responses Per Second",
             Self::HttpLatency => "HTTP Duration",
+            Self::NetworkPeers => "Network Peers by Transport",
             Self::TcpStates => "TCP Connections by State",
             Self::ConnRate => "TCP Connection Rate",
             Self::TcpGoodput => "TCP Goodput",
@@ -186,6 +188,7 @@ impl PlotId {
             Self::NetworkRx => "network_rx",
             Self::HttpRps => "http_rps_plot",
             Self::HttpLatency => "http_latency_plot",
+            Self::NetworkPeers => "network_peers_plot",
             Self::TcpStates => "agg_tcp_states_plot",
             Self::ConnRate => "agg_conn_rate_plot",
             Self::TcpGoodput => "tcp_gp_stack",
@@ -261,6 +264,7 @@ impl PlotId {
             "network_rx" => Self::NetworkRx,
             "http_rps_plot" => Self::HttpRps,
             "http_latency_plot" => Self::HttpLatency,
+            "network_peers_plot" => Self::NetworkPeers,
             "agg_tcp_states_plot" => Self::TcpStates,
             "agg_conn_rate_plot" => Self::ConnRate,
             "tcp_gp_stack" => Self::TcpGoodput,
@@ -728,6 +732,7 @@ const SYSTEM_ORDER: &[PlotId] = &[
     PlotId::NetworkTx,
     PlotId::NetworkRx,
     PlotId::HttpRps,
+    PlotId::NetworkPeers,
     PlotId::TcpStates,
     PlotId::ConnRate,
     PlotId::HttpLatency,
@@ -773,6 +778,7 @@ const SYSTEM_HIDDEN: &[PlotId] = &[
     PlotId::MemoryPressure,
     PlotId::Swap,
     PlotId::NetworkRx,
+    PlotId::TcpStates,
     PlotId::ConnRate,
     PlotId::HttpRps,
     PlotId::HttpLatency,
@@ -849,6 +855,7 @@ pub(crate) const SYSTEM_TIME_PLOT_IDS: &[&str] = &[
     "agg_session_count_plot",
     "agg_srtt_avg_plot",
     "agg_goodput_avg_plot",
+    "network_peers_plot",
     "agg_tcp_states_plot",
     "agg_conn_rate_plot",
     "if_tx_plot",
@@ -1001,8 +1008,15 @@ mod tests {
             .iter()
             .position(|id| *id == PlotId::TcpStates)
             .unwrap();
-        assert!(rps < states);
-        assert!(l.is_visible(PlotId::TcpStates));
+        let peers = l
+            .order
+            .iter()
+            .position(|id| *id == PlotId::NetworkPeers)
+            .unwrap();
+        assert!(rps < peers);
+        assert_eq!(peers + 1, states);
+        assert!(l.is_visible(PlotId::NetworkPeers));
+        assert!(!l.is_visible(PlotId::TcpStates));
         assert!(!l.is_visible(PlotId::ConnRate));
         assert!(l.is_visible(PlotId::FanoutServerTx));
         assert!(!l.is_visible(PlotId::FanoutServerRx));

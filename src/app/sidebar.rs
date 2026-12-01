@@ -211,7 +211,15 @@ impl EventExplorerApp {
             PlotId::Memory | PlotId::MemoryPressure => !self.mem_series.is_empty(),
             PlotId::Swap => self.mem_series.has_swap(),
             PlotId::HttpRps => self.http_rps_has_plot_data(),
-            PlotId::HttpLatency => !self.nginx_profile.is_empty(),
+            PlotId::HttpLatency => match &self.nginx_samples_view {
+                Some(v) => !v.agg.latencies.is_empty(),
+                None => !self.nginx_profile.is_empty(),
+            },
+            PlotId::NetworkPeers => {
+                !self.tcp_samples.state_samples.is_empty()
+                    || self.ella_catalog_has_data(EllaNodeRole::Relay)
+                    || self.ella_catalog_has_data(EllaNodeRole::Server)
+            }
             PlotId::TcpStates | PlotId::ConnRate => !self.tcp_samples.state_samples.is_empty(),
             PlotId::TcpGoodput => {
                 !self.tcp_samples.gp_samples.is_empty()

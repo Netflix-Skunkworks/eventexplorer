@@ -142,13 +142,6 @@ impl EventExplorerApp {
 
         let agg = &self.nginx_samples_view.as_ref().unwrap().agg;
         if agg.latencies.is_empty() {
-            ui.add_space(6.0);
-            ui.strong(RichText::new("HTTP Duration").size(14.0));
-            ui.label(
-                RichText::new("No completed nginx requests in this capture.")
-                    .size(12.0)
-                    .color(Color32::from_gray(180)),
-            );
             return;
         }
         let data_lo = agg.latencies.first().map(|s| s.ts_s).unwrap_or(0.0);
@@ -158,6 +151,9 @@ impl EventExplorerApp {
         }
         let [vx0, vx1] = seed_view_x(seed.0, seed.1, data_lo, data_hi);
         let series = analysis::nginx_latency_mean_bins(agg, vx0, vx1, cursor.plot_bins);
+        if series.iter().all(|s| s.data.iter().all(|p| p[1] == 0.0)) {
+            return;
+        }
         let mut n_small = 0u64;
         let mut sum_small = 0.0;
         let mut n_rest = 0u64;
@@ -204,9 +200,6 @@ impl EventExplorerApp {
                 );
             }
         });
-        if series.iter().all(|s| s.data.iter().all(|p| p[1] == 0.0)) {
-            return;
-        }
         let lines: Vec<PlotLine> = series
             .iter()
             .enumerate()
