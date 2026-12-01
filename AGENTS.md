@@ -128,6 +128,16 @@ cargo build --release
   an 8 px sizer under the plot. One catalog `PlotId` wrapping several
   `Plot`s is not enough — call `finish_plot_slot` per widget. See
   [Plot chrome (required)](docs/architecture.md#plot-chrome-required).
+- **Every time-series plot follows Time buckets.** Bin each series to
+  `cursor.plot_bins` equal buckets over the visible window
+  (`step_series_bins` for gauges/occupancy, the `*_bins` helpers for
+  rates) before drawing. Raw points or `downsample_mean` ignore the
+  tab-bar gear's Time buckets setting (Nick, 2026-12-01). See
+  [Bin time series to the visible window](docs/architecture.md#bin-time-series-to-the-visible-window-default).
+- **A plot with no data draws nothing.** Return before the title when
+  the series are empty; don't print a "No … in this capture" placeholder.
+- **Y ticks use `agg_y_axis` / `si_y_formatter`.** They print K/M/G/T
+  so labels never show more than two trailing zeros.
 - **`retain_plot_events` is destructive.** It (in `src/analysis/session.rs`)
   drops non-plot event variants in the GUI path. If you need a variant for
   plots, add it to the retained set; if you need it only during load,
