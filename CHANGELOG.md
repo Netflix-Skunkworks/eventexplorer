@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- ELLA history (replay) channels, named `<live>&r=N`, nest under their
+  live channel in the Fanout channel table and `elog_cli ella`, with new
+  Joins / Sent / Frames columns. The Trace info popup and `elog_cli ella`
+  summarize history vs live joins and sent bytes per node.
+
 - `event_explorer --help` and `--version` print and exit instead of opening
   a "Failed to open" window. Other `-` options are rejected; `--` ends
   option parsing.

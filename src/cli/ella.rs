@@ -203,7 +203,7 @@ pub fn cmd_ella(prof: &EllaProfile, _capture_start: u64) {
         prof.channels.len()
     );
     println!(
-        "{:<15} {:<12} {:<18} {:<48} {:>8} {:>6} {:>10} {:>10} {:>8} {:>5} {:>6} {:>10}",
+        "{:<15} {:<12} {:<18} {:<48} {:>8} {:>6} {:>10} {:>10} {:>8} {:>5} {:>6} {:>10} {:>5} {:>8} {:>14} {:>8}",
         "node",
         "ids",
         "channel",
@@ -215,7 +215,11 @@ pub fn cmd_ella(prof: &EllaProfile, _capture_start: u64) {
         "stretch",
         "inst",
         "errors",
-        "events"
+        "events",
+        "r",
+        "joins",
+        "sent_bytes",
+        "frames"
     );
     for r in rows {
         let name = if r.channel_name.is_empty() {
@@ -223,8 +227,13 @@ pub fn cmd_ella(prof: &EllaProfile, _capture_start: u64) {
         } else {
             &r.channel_name
         };
+        let r_col = match (r.history, r.synthetic) {
+            (Some(i), _) => i.to_string(),
+            (None, true) => "syn".to_string(),
+            (None, false) => "-".to_string(),
+        };
         println!(
-            "{:<15} {:<12} {:<18} {:<48} {:>8.3} {:>6} {:>10} {:>10} {:>8} {:>5} {:>6} {:>10}",
+            "{:<15} {:<12} {:<18} {:<48} {:>8.3} {:>6} {:>10} {:>10} {:>8} {:>5} {:>6} {:>10} {:>5} {:>8} {:>14} {:>8}",
             r.node,
             r.ids_label,
             if r.short_label.is_empty() {
@@ -240,7 +249,51 @@ pub fn cmd_ella(prof: &EllaProfile, _capture_start: u64) {
             format_ella_stretch(r.stretch_frac),
             r.instance_count,
             r.error_count,
-            r.event_count
+            r.event_count,
+            r_col,
+            r.joins,
+            r.sent_bytes,
+            r.frames
+        );
+    }
+    print_ella_history_summary(&ella_history_summary(prof));
+}
+
+fn print_ella_history_summary(nodes: &[EllaHistoryNodeSummary]) {
+    if nodes.is_empty() {
+        return;
+    }
+    println!();
+    println!("=== ELLA history (r=N) vs live ===");
+    println!(
+        "r: history index, rows follow their live parent; syn = live parent not in capture. \
+         sent_bytes / *_bytes: downstream CHANNEL_TOTALS object bytes x live subscribers \
+         (SUBSCRIBER_LEAVE bytes without samples)."
+    );
+    println!(
+        "{:<15} {:>9} {:>9} {:>10} {:>8} {:>10} {:>14} {:>14} {:>7}",
+        "node",
+        "hist_sess",
+        "live_sess",
+        "hist_joins",
+        "joins/s",
+        "live_joins",
+        "hist_bytes",
+        "live_bytes",
+        "hist%"
+    );
+    for n in nodes {
+        println!(
+            "{:<15} {:>9} {:>9} {:>10} {:>8.1} {:>10} {:>14} {:>14} {:>6.1}%",
+            n.label,
+            n.history_sessions,
+            n.live_sessions,
+            n.history_joins,
+            n.history_joins_per_s(),
+            n.live_joins,
+            n.history_bytes,
+            n.live_bytes,
+            n.history_bytes_pct()
         );
     }
 }

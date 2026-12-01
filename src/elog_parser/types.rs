@@ -521,6 +521,41 @@ impl EllaChannelInfo {
                 .unwrap_or("-")
         }
     }
+
+    pub fn history(&self) -> Option<(u32, String)> {
+        ella_history_name(&self.channel_name)
+    }
+}
+
+/// `r=N` of an ELLA history (replay) channel and the live channel name
+/// it replays: the same name with that query param removed.
+pub fn ella_history_name(name: &str) -> Option<(u32, String)> {
+    let (path, query) = name.split_once('?')?;
+    if path.is_empty() {
+        return None;
+    }
+    let mut index = None;
+    let mut kept: Vec<&str> = Vec::new();
+    for param in query.split('&') {
+        if index.is_none() {
+            if let Some(v) = param.strip_prefix("r=") {
+                if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(n) = v.parse::<u32>() {
+                        index = Some(n);
+                        continue;
+                    }
+                }
+            }
+        }
+        kept.push(param);
+    }
+    let index = index?;
+    let parent = if kept.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", kept.join("&"))
+    };
+    Some((index, parent))
 }
 
 /// One `CHANNEL_COUNT` sample (id 150), on the global session.
@@ -3999,5 +4034,72 @@ mod inherit_fork_proc_maps_tests {
         };
         assert!(tlp.is_retransmit());
         assert!(tlp.is_tlp());
+    }
+}
+
+#[cfg(test)]
+mod ella_history_name_tests {
+    use super::*;
+
+    const LIVE: &str = "/2557822/1263725932/2087028787?dutyCycle=0.91&fec=0.1";
+
+    #[test]
+    fn r_last() {
+        assert_eq!(
+            ella_history_name(&format!("{LIVE}&r=5")),
+            Some((5, LIVE.to_string()))
+        );
+    }
+
+    #[test]
+    fn r_first_and_middle() {
+        assert_eq!(
+            ella_history_name("/a/b?r=0&dutyCycle=0.91&fec=0.1"),
+            Some((0, "/a/b?dutyCycle=0.91&fec=0.1".to_string()))
+        );
+        assert_eq!(
+            ella_history_name("/a/b?dutyCycle=0.91&r=7&fec=0.1"),
+            Some((7, "/a/b?dutyCycle=0.91&fec=0.1".to_string()))
+        );
+    }
+
+    #[test]
+    fn r_only_param() {
+        assert_eq!(ella_history_name("/a/b?r=3"), Some((3, "/a/b".to_string())));
+    }
+
+    #[test]
+    fn live_and_malformed_are_not_history() {
+        assert_eq!(ella_history_name(LIVE), None);
+        assert_eq!(ella_history_name("/a/b"), None);
+        assert_eq!(ella_history_name("health_channel"), None);
+        assert_eq!(ella_history_name(""), None);
+        assert_eq!(ella_history_name("/a/b?r=x"), None);
+        assert_eq!(ella_history_name("/a/b?r="), None);
+        assert_eq!(ella_history_name("/a/b?r=+1"), None);
+        assert_eq!(ella_history_name("/a/b?r=1x"), None);
+        assert_eq!(ella_history_name("/a/b?rr=1&xr=2"), None);
+        assert_eq!(ella_history_name("/a/b?r=99999999999"), None);
+        assert_eq!(ella_history_name("?r=1"), None);
+    }
+
+    #[test]
+    fn r_out_of_range_still_parses() {
+        assert_eq!(
+            ella_history_name("/a/b?fec=0.1&r=12"),
+            Some((12, "/a/b?fec=0.1".to_string()))
+        );
+    }
+
+    #[test]
+    fn garbled_names_do_not_panic() {
+        let raw = b"/2557822/126\xff25932\xfe20?dutyCycle=0.9\xc3&fec=0.1r=\xe2";
+        let name = String::from_utf8_lossy(raw);
+        assert_eq!(ella_history_name(&name), None);
+        let raw = b"/25578\xc022/12637\x80932/2087?d\xffC=0.91&r=4";
+        let name = String::from_utf8_lossy(raw);
+        let (r, parent) = ella_history_name(&name).unwrap();
+        assert_eq!(r, 4);
+        assert!(parent.ends_with("?d\u{fffd}C=0.91"));
     }
 }

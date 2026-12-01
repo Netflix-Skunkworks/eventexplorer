@@ -294,12 +294,22 @@ sessions fold into one row). It uses the same sortable header buttons as
 the TCP session list. Columns: **Node** (Server / Relay, from `NODE_INFO` when the producer
 emits it, else inferred from `INSTANCE_ATTACH`), compact channel **IDs**, short **Channel** name, full **Name**
 (path and query), duration, **Clients** (peak live subscribers),
+**Joins** (`SUBSCRIBER_JOINED`), **Sent** (bytes sent to subscribers:
+downstream `CHANNEL_TOTALS` object bytes × live subscribers, else
+`SUBSCRIBER_LEAVE` bytes), **Frames**,
 **Rate** (typical object Mbps, time-weighted mode: **TX** on Server,
 **RX** otherwise; `-` when matching `OBJECT_STATE` is absent), **Frame**
 (byte-weighted frame Mbps: actual send on Server, recv on Relay), **Stretch**
 (fraction of frames slower than 1.25× the reference: actual vs planned
 on Server, recv vs wire on Relay; `-` without `FRAME_SAMPLE`), **Instances**, **Errors** (`CHANNEL_ERROR`
-count for that title), and **Events**. A title carried by both nodes is
+count for that title), and **Events**.
+History (replay) channels, a live name plus an `r=N` query param, nest
+under their live channel: click the arrow in its **Channel** cell to
+show one `r=N` row per history channel, ordered by `N`. History whose
+live channel is not in the capture nests under an italic stand-in row
+with that name. The Trace info popup's **Fanout** section adds
+**History joins** (count, joins/s, and live joins) and **History sent**
+(share of sent bytes) per node. A title carried by both nodes is
 one row reading `Server + Relay`, with each column summed or peaked
 across them. Click a row to open that title's tab: occupancy over time
 (Internal and External on one Subscribers plot, split per instance when

@@ -1942,6 +1942,91 @@ pub struct EllaRelaySummary {
     pub peak_live_sessions: u32,
     pub peak_subscribers: u32,
     pub relay_errors: usize,
+    /// History (`r=N`) vs live subscriptions per `fanout_node`, Server
+    /// first; empty when no channel is a history channel.
+    pub history: Vec<EllaHistoryNodeSummary>,
+}
+
+/// One node's subscriptions split by history (`r=N`) vs live channel.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct EllaHistoryNodeSummary {
+    pub provider_id: u16,
+    pub label: String,
+    pub history_sessions: usize,
+    pub live_sessions: usize,
+    pub history_joins: u64,
+    pub live_joins: u64,
+    /// Bytes sent to subscribers, as in [`EllaChannelListRow::sent_bytes`].
+    pub history_bytes: u64,
+    pub live_bytes: u64,
+    /// First to last channel event on this node.
+    pub span_s: f64,
+}
+
+impl EllaHistoryNodeSummary {
+    pub fn history_joins_per_s(&self) -> f64 {
+        if self.span_s > 0.0 {
+            self.history_joins as f64 / self.span_s
+        } else {
+            0.0
+        }
+    }
+
+    pub fn history_bytes_pct(&self) -> f64 {
+        let total = self.history_bytes + self.live_bytes;
+        if total == 0 {
+            0.0
+        } else {
+            self.history_bytes as f64 * 100.0 / total as f64
+        }
+    }
+}
+
+/// [`EllaHistoryNodeSummary`] per `fanout_node`; empty without history
+/// channels.
+pub fn ella_history_summary(prof: &EllaProfile) -> Vec<EllaHistoryNodeSummary> {
+    if !prof.channels.values().any(|c| c.history().is_some()) {
+        return Vec::new();
+    }
+    let subs = ella_session_sub_traffic(prof);
+    let mut nodes: FxHashMap<u16, EllaHistoryNodeSummary> = FxHashMap::default();
+    let mut spans: FxHashMap<u16, (u64, u64)> = FxHashMap::default();
+    for c in prof.channels.values() {
+        let n = nodes
+            .entry(c.provider_id)
+            .or_insert_with(|| EllaHistoryNodeSummary {
+                provider_id: c.provider_id,
+                label: prof.node_label(c.provider_id),
+                ..Default::default()
+            });
+        let t = subs
+            .get(&(c.provider_id, c.session_id))
+            .copied()
+            .unwrap_or_default();
+        if c.history().is_some() {
+            n.history_sessions += 1;
+            n.history_joins += t.joins;
+            n.history_bytes += t.bytes;
+        } else {
+            n.live_sessions += 1;
+            n.live_joins += t.joins;
+            n.live_bytes += t.bytes;
+        }
+        let span = spans.entry(c.provider_id).or_insert((u64::MAX, 0));
+        span.0 = span.0.min(c.first_ts);
+        span.1 = span.1.max(c.last_ts);
+    }
+    let mut out: Vec<EllaHistoryNodeSummary> = nodes
+        .into_values()
+        .map(|mut n| {
+            if let Some(&(a, b)) = spans.get(&n.provider_id) {
+                n.span_s = b.saturating_sub(a) as f64 / 1_000_000.0;
+            }
+            n
+        })
+        .collect();
+    out.sort_by_key(|n| (prof.node_role(n.provider_id).rank(), n.provider_id));
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -2575,6 +2660,7 @@ pub fn ella_relay_summary(prof: &EllaProfile) -> EllaRelaySummary {
             .iter()
             .filter(|e| matches!(e.payload, EllaPayload::RelayError { .. }))
             .count(),
+        history: ella_history_summary(prof),
     }
 }
 
@@ -5234,6 +5320,26 @@ pub struct EllaChannelListRow {
     pub state: &'static str,
     pub ids_label: String,
     pub instance_count: usize,
+    /// `r=N` of a history (replay) channel.
+    pub history: Option<u32>,
+    /// Title of the live channel a history row nests under; the row's
+    /// own title otherwise.
+    pub parent: String,
+    /// Stand-in parent for history whose live channel is not in the
+    /// capture; its stats sum the history rows under it.
+    pub synthetic: bool,
+    /// History rows nested under this one.
+    pub history_count: usize,
+    pub first_ts: u64,
+    pub last_ts: u64,
+    /// SUBSCRIBER_JOINED (not state-dump replays), all nodes.
+    pub joins: u64,
+    /// Bytes sent to subscribers, all nodes: each downstream
+    /// `CHANNEL_TOTALS` interval's object bytes times its live
+    /// subscribers, else SUBSCRIBER_LEAVE bytes.
+    pub sent_bytes: u64,
+    /// Frames on the node that logged the most.
+    pub frames: u64,
 }
 
 /// Histogram grain for [`time_weighted_mode_mbps`]. Streaming encodes
@@ -5540,6 +5646,7 @@ pub fn build_ella_channel_list(prof: &EllaProfile) -> Vec<EllaChannelListRow> {
             *errors.entry((e.provider_id, e.session_id)).or_insert(0) += 1;
         }
     }
+    let subs = ella_session_sub_traffic(prof);
     let mut rows: Vec<EllaChannelListRow> = groups
         .into_iter()
         .map(|(name, mut members)| {
@@ -5572,7 +5679,12 @@ pub fn build_ella_channel_list(prof: &EllaProfile) -> Vec<EllaChannelListRow> {
             }
             let mut rate_bins: FxHashMap<i64, f64> = FxHashMap::default();
             let mut frames = FrameListAcc::default();
+            let mut node_frames: FxHashMap<u16, u64> = FxHashMap::default();
+            let mut traffic = EllaSubTraffic::default();
             for c in &members {
+                if let Some(t) = subs.get(&(c.provider_id, c.session_id)) {
+                    traffic.add(t);
+                }
                 // A Server's one instance is downstream, so its object
                 // rate is TX; every other node ingests upstream as RX.
                 let src = if prof.node_role(c.provider_id) == EllaNodeRole::Server {
@@ -5587,6 +5699,7 @@ pub fn build_ella_channel_list(prof: &EllaProfile) -> Vec<EllaChannelListRow> {
                 }
                 if let Some(acc) = frame_acc.get(&(c.provider_id, c.session_id)) {
                     frames.merge(*acc);
+                    *node_frames.entry(c.provider_id).or_insert(0) += acc.frames;
                 }
             }
             let short = if longest.channel_name.is_empty() {
@@ -5615,15 +5728,167 @@ pub fn build_ella_channel_list(prof: &EllaProfile) -> Vec<EllaChannelListRow> {
                 state: longest.end_state_name(),
                 ids_label: ella_channel_ids_label(&ids),
                 instance_count: ids.len(),
+                history: None,
+                parent: String::new(),
+                synthetic: false,
+                history_count: 0,
+                first_ts,
+                last_ts,
+                joins: traffic.joins,
+                sent_bytes: traffic.bytes,
+                frames: node_frames.values().copied().max().unwrap_or(0),
             }
         })
         .collect();
+    link_ella_history_rows(&mut rows);
     rows.sort_by(|a, b| {
         b.peak_subscribers
             .cmp(&a.peak_subscribers)
             .then(a.short_label.cmp(&b.short_label))
     });
+    nest_ella_history_rows(&mut rows);
     rows
+}
+
+/// Subscriptions on one channel session, from SUBSCRIBER_JOINED /
+/// SUBSCRIBER_LEAVE.
+#[derive(Default, Clone, Copy)]
+struct EllaSubTraffic {
+    joins: u64,
+    bytes: u64,
+}
+
+impl EllaSubTraffic {
+    fn add(&mut self, other: &EllaSubTraffic) {
+        self.joins += other.joins;
+        self.bytes += other.bytes;
+    }
+}
+
+/// SUBSCRIBER_LEAVE misses subscriptions still open at the end of the
+/// capture, so sampled copies win when the session has them.
+fn ella_session_sub_traffic(prof: &EllaProfile) -> FxHashMap<(u16, u64), EllaSubTraffic> {
+    let mut out: FxHashMap<(u16, u64), EllaSubTraffic> = FxHashMap::default();
+    let mut sampled: FxHashMap<(u16, u64), u64> = FxHashMap::default();
+    for s in &prof.channel_samples {
+        if ella_side(prof, s.provider_id, s.instance_id) != ELLA_SIDE_DOWNSTREAM {
+            continue;
+        }
+        *sampled.entry((s.provider_id, s.session_id)).or_insert(0) +=
+            u64::from(s.object_bytes) * u64::from(s.subscribers);
+    }
+    for e in &prof.events {
+        match &e.payload {
+            EllaPayload::SubscriberJoin { replay: false, .. } => {
+                out.entry((e.provider_id, e.session_id)).or_default().joins += 1;
+            }
+            EllaPayload::SubscriberLeave { bytes, .. } => {
+                out.entry((e.provider_id, e.session_id)).or_default().bytes += *bytes;
+            }
+            _ => {}
+        }
+    }
+    for (key, bytes) in sampled {
+        out.entry(key).or_default().bytes = bytes;
+    }
+    out
+}
+
+/// Fill the history fields from each row's name, adding a synthetic
+/// parent for history whose live channel has no row.
+fn link_ella_history_rows(rows: &mut Vec<EllaChannelListRow>) {
+    let mut titles: FxHashSet<String> = FxHashSet::default();
+    for r in rows.iter_mut() {
+        if let Some((index, parent)) = ella_history_name(&r.channel_name) {
+            r.history = Some(index);
+            r.parent = parent;
+        } else {
+            r.parent = if r.channel_name.is_empty() {
+                format!("#{}", r.session_id)
+            } else {
+                r.channel_name.clone()
+            };
+            titles.insert(r.parent.clone());
+        }
+    }
+    let mut children: FxHashMap<String, Vec<usize>> = FxHashMap::default();
+    for (i, r) in rows.iter().enumerate() {
+        if r.history.is_some() {
+            children.entry(r.parent.clone()).or_default().push(i);
+        }
+    }
+    let mut synthetic = Vec::new();
+    for r in rows.iter_mut() {
+        if r.history.is_none() {
+            r.history_count = children.get(&r.parent).map_or(0, Vec::len);
+        }
+    }
+    for (parent, idx) in children {
+        if titles.contains(&parent) {
+            continue;
+        }
+        let kids: Vec<&EllaChannelListRow> = idx.iter().map(|&i| &rows[i]).collect();
+        let first = kids
+            .iter()
+            .min_by_key(|r| (r.history, r.provider_id, r.session_id))
+            .unwrap();
+        let first_ts = kids.iter().map(|r| r.first_ts).min().unwrap_or(0);
+        let last_ts = kids.iter().map(|r| r.last_ts).max().unwrap_or(0);
+        synthetic.push(EllaChannelListRow {
+            provider_id: first.provider_id,
+            session_id: first.session_id,
+            node: first.node.clone(),
+            short_label: ella_channel_short_label(&parent),
+            channel_name: parent.clone(),
+            version: first.version,
+            session_count: kids.iter().map(|r| r.session_count).sum(),
+            event_count: kids.iter().map(|r| r.event_count).sum(),
+            error_count: kids.iter().map(|r| r.error_count).sum(),
+            peak_subscribers: kids.iter().map(|r| r.peak_subscribers).max().unwrap_or(0),
+            rx_rate_mbps: None,
+            stretch_frac: None,
+            frame_rate_mbps: None,
+            duration_s: last_ts.saturating_sub(first_ts) as f64 / 1_000_000.0,
+            state: "-",
+            ids_label: "-".to_string(),
+            instance_count: 0,
+            history: None,
+            parent,
+            synthetic: true,
+            history_count: kids.len(),
+            first_ts,
+            last_ts,
+            joins: kids.iter().map(|r| r.joins).sum(),
+            sent_bytes: kids.iter().map(|r| r.sent_bytes).sum(),
+            frames: kids.iter().map(|r| r.frames).sum(),
+        });
+    }
+    rows.extend(synthetic);
+}
+
+/// Keep the order of live (and synthetic) rows and move each history
+/// row right after its parent, by `r` then node.
+pub fn nest_ella_history_rows(rows: &mut Vec<EllaChannelListRow>) {
+    let mut children: FxHashMap<String, Vec<EllaChannelListRow>> = FxHashMap::default();
+    let mut parents = Vec::with_capacity(rows.len());
+    for r in rows.drain(..) {
+        if r.history.is_some() {
+            children.entry(r.parent.clone()).or_default().push(r);
+        } else {
+            parents.push(r);
+        }
+    }
+    for p in parents {
+        let kids = children.remove(&p.parent);
+        rows.push(p);
+        if let Some(mut kids) = kids {
+            kids.sort_by(|a, b| a.history.cmp(&b.history).then(a.node.cmp(&b.node)));
+            rows.extend(kids);
+        }
+    }
+    let mut orphans: Vec<EllaChannelListRow> = children.into_values().flatten().collect();
+    orphans.sort_by(|a, b| a.parent.cmp(&b.parent).then(a.history.cmp(&b.history)));
+    rows.extend(orphans);
 }
 
 /// Envelope session a Fanout-by-Channel stack band should open, same
@@ -8746,6 +9011,168 @@ mod tests {
             "2087032103"
         );
         assert_eq!(ella_channel_short_label("health_channel"), "health_channel");
+    }
+
+    fn ella_named(session_id: u64, name: &str, peak: u32) -> EllaChannelInfo {
+        EllaChannelInfo {
+            provider_id: 1,
+            session_id,
+            channel_name: name.into(),
+            version: 2,
+            first_ts: session_id * 1_000_000,
+            last_ts: session_id * 1_000_000 + 500_000,
+            event_count: 10,
+            channel_ids: FxHashMap::default(),
+            last_subscribers: 0,
+            peak_subscribers: peak,
+            occ_by_inst: FxHashMap::default(),
+            last_state: None,
+            destroy_reason: None,
+        }
+    }
+
+    fn ella_sub_event(session_id: u64, payload: EllaPayload) -> EllaEvent {
+        let event_id = match payload {
+            EllaPayload::SubscriberJoin { .. } => EVT_ELLA_RELAY_SUBSCRIBER_JOINED,
+            _ => EVT_ELLA_RELAY_SUBSCRIBER_LEAVE,
+        };
+        EllaEvent {
+            ts: session_id * 1_000_000,
+            cpu: 0,
+            tid: 0,
+            provider_id: 1,
+            session_id,
+            event_id,
+            payload,
+        }
+    }
+
+    fn ella_join(session_id: u64, replay: bool) -> EllaEvent {
+        ella_sub_event(
+            session_id,
+            EllaPayload::SubscriberJoin {
+                instance_id: 0,
+                sub_id: 1,
+                client_id: 1,
+                request_id: 1,
+                subscriber_address: String::new(),
+                subscriber_port: 0,
+                pending_ms: 0,
+                replay,
+                pbcid: String::new(),
+            },
+        )
+    }
+
+    fn ella_leave(session_id: u64, bytes: u64) -> EllaEvent {
+        ella_sub_event(
+            session_id,
+            EllaPayload::SubscriberLeave {
+                instance_id: 0,
+                sub_id: 1,
+                reason: 0,
+                duration_ms: 0,
+                packets: 0,
+                bytes,
+                objects: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn ella_history_rows_nest_under_live_parent() {
+        let live = "/a/b/111?fec=0.1";
+        let mut prof = EllaProfile::default();
+        for (sid, name, peak) in [
+            (1, live.to_string(), 5),
+            (2, format!("{live}&r=3"), 90),
+            (3, format!("{live}&r=0"), 1),
+            (4, "/a/b/222?r=1&fec=0.1".to_string(), 50),
+            (5, "/a/b/222?fec=0.1&r=6".to_string(), 2),
+            (6, "health_channel".to_string(), 10),
+            (7, "/a/b/333?fec=0.1&r=x".to_string(), 3),
+        ] {
+            prof.channels.insert((1, sid), ella_named(sid, &name, peak));
+        }
+        prof.events = vec![
+            ella_join(1, false),
+            ella_join(2, false),
+            ella_join(2, false),
+            ella_join(2, true),
+            ella_leave(2, 1_000),
+            ella_leave(1, 3_000),
+            ella_join(4, false),
+        ];
+        let rows = build_ella_channel_list(&prof);
+        let order: Vec<(String, Option<u32>, bool)> = rows
+            .iter()
+            .map(|r| (r.channel_name.clone(), r.history, r.synthetic))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("/a/b/222?fec=0.1".to_string(), None, true),
+                ("/a/b/222?r=1&fec=0.1".to_string(), Some(1), false),
+                ("/a/b/222?fec=0.1&r=6".to_string(), Some(6), false),
+                ("health_channel".to_string(), None, false),
+                (live.to_string(), None, false),
+                (format!("{live}&r=0"), Some(0), false),
+                (format!("{live}&r=3"), Some(3), false),
+                ("/a/b/333?fec=0.1&r=x".to_string(), None, false),
+            ]
+        );
+        let synth = &rows[0];
+        assert_eq!(synth.history_count, 2);
+        assert_eq!(synth.peak_subscribers, 50);
+        assert_eq!((synth.provider_id, synth.session_id), (1, 4));
+        assert_eq!(synth.first_ts, 4_000_000);
+        assert_eq!(synth.last_ts, 5_500_000);
+        assert_eq!(rows[4].history_count, 2);
+        assert_eq!(rows[6].parent, live);
+        assert_eq!(rows[6].joins, 2);
+        assert_eq!(rows[6].sent_bytes, 1_000);
+
+        let summary = ella_history_summary(&prof);
+        assert_eq!(summary.len(), 1);
+        let n = &summary[0];
+        assert_eq!((n.history_sessions, n.live_sessions), (4, 3));
+        assert_eq!((n.history_joins, n.live_joins), (3, 1));
+        assert_eq!((n.history_bytes, n.live_bytes), (1_000, 3_000));
+        assert!((n.history_bytes_pct() - 25.0).abs() < 1e-9);
+        assert!((n.span_s - 6.5).abs() < 1e-9);
+        assert!((n.history_joins_per_s() - 3.0 / 6.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ella_history_nesting_follows_any_parent_order() {
+        let mut prof = EllaProfile::default();
+        for (sid, name, peak) in [
+            (1, "/x/1?q=1", 1),
+            (2, "/x/1?q=1&r=2", 9),
+            (3, "/x/2?q=1", 5),
+            (4, "/x/1?q=1&r=1", 3),
+        ] {
+            prof.channels.insert((1, sid), ella_named(sid, name, peak));
+        }
+        let mut rows = build_ella_channel_list(&prof);
+        rows.sort_by_key(|r| std::cmp::Reverse(r.peak_subscribers));
+        nest_ella_history_rows(&mut rows);
+        let names: Vec<&str> = rows.iter().map(|r| r.channel_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["/x/2?q=1", "/x/1?q=1", "/x/1?q=1&r=1", "/x/1?q=1&r=2"]
+        );
+    }
+
+    #[test]
+    fn ella_history_summary_empty_without_history() {
+        let mut prof = EllaProfile::default();
+        prof.channels
+            .insert((1, 1), ella_named(1, "/a/b/111?fec=0.1", 1));
+        assert!(ella_history_summary(&prof).is_empty());
+        assert!(build_ella_channel_list(&prof)
+            .iter()
+            .all(|r| r.history.is_none() && !r.synthetic && r.history_count == 0));
     }
 
     #[test]

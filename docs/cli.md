@@ -1043,6 +1043,20 @@ RX otherwise; `-` when the matching `OBJECT_STATE` was absent), end state (`DEST
 A title carried by both nodes is one row reading `Server + Relay`, with
 each column summed or peaked across them.
 
+The trailing columns are **r**, **joins** (`SUBSCRIBER_JOINED`, state-dump
+replays excluded), **sent_bytes** (bytes sent to subscribers: each
+downstream `CHANNEL_TOTALS` interval's object bytes times its live
+subscribers, else `SUBSCRIBER_LEAVE` bytes), and **frames** (on the node
+that logged the most). A history (replay) channel is a live channel name
+plus an `r=N` query param; its row shows `N` under **r** and follows its
+live parent, ordered by `N`. A parent missing from the capture gets a
+stand-in row with `syn` under **r**, summing its history rows. Live rows
+show `-`. When any history channel exists, a closing
+`=== ELLA history (r=N) vs live ===` table gives per node: history and
+live session counts, history joins and joins/s (over that node's first
+to last channel event), live joins, history and live sent bytes, and
+the history share of sent bytes.
+
 ```
 === ELLA channels (1 titles, 1 sessions) ===
 node            channel            name                                              dur_s   peak       rate state            ids           inst errors     events

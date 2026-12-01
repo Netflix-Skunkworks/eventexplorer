@@ -473,6 +473,7 @@ impl EventExplorerApp {
             ella_info: analysis::EllaRelaySummary::default(),
             ella_sort_column: EllaSortColumn::Clients,
             ella_sort_ascending: false,
+            ella_history_open: Default::default(),
             ella_samples_view: None,
             open_ella_channels: Vec::new(),
             nginx_samples_view: None,
@@ -5164,6 +5165,38 @@ impl EventExplorerApp {
                                                 "Peak subscribers",
                                                 format_count(ella.peak_subscribers as u64),
                                             );
+                                            for h in &ella.history {
+                                                let key = |k: &str| {
+                                                    if ella.history.len() > 1 {
+                                                        format!("{k} ({})", h.label)
+                                                    } else {
+                                                        k.to_string()
+                                                    }
+                                                };
+                                                row(
+                                                    ui,
+                                                    &key("History joins"),
+                                                    format!(
+                                                        "{} ({:.1}/s) on {} r=N sessions, live {}",
+                                                        format_count(h.history_joins),
+                                                        h.history_joins_per_s(),
+                                                        format_count(h.history_sessions as u64),
+                                                        format_count(h.live_joins)
+                                                    ),
+                                                );
+                                                row(
+                                                    ui,
+                                                    &key("History sent"),
+                                                    format!(
+                                                        "{} of {} ({:.1}%)",
+                                                        format_bytes(h.history_bytes),
+                                                        format_bytes(
+                                                            h.history_bytes + h.live_bytes
+                                                        ),
+                                                        h.history_bytes_pct()
+                                                    ),
+                                                );
+                                            }
                                             if ella.relay_errors > 0 {
                                                 row(
                                                     ui,

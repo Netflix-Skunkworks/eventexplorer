@@ -311,6 +311,8 @@ pub struct EventExplorerApp {
     ella_info: analysis::EllaRelaySummary,
     ella_sort_column: EllaSortColumn,
     ella_sort_ascending: bool,
+    /// Live titles whose history (`r=N`) rows are expanded.
+    ella_history_open: std::collections::HashSet<String>,
     /// ELLA System-tab view state. Built lazily on first render of the
     /// section; cleared on file load.
     ella_samples_view: Option<EllaSamplesViewState>,

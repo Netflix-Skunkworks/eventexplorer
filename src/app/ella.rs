@@ -117,10 +117,13 @@ pub(crate) enum EllaSortColumn {
     Instances,
     Errors,
     Events,
+    Joins,
+    Sent,
+    Frames,
 }
 
 fn sort_ella_channel_list(
-    rows: &mut [analysis::EllaChannelListRow],
+    rows: &mut Vec<analysis::EllaChannelListRow>,
     col: EllaSortColumn,
     ascending: bool,
 ) {
@@ -153,6 +156,9 @@ fn sort_ella_channel_list(
             EllaSortColumn::Instances => a.instance_count.cmp(&b.instance_count),
             EllaSortColumn::Errors => a.error_count.cmp(&b.error_count),
             EllaSortColumn::Events => a.event_count.cmp(&b.event_count),
+            EllaSortColumn::Joins => a.joins.cmp(&b.joins),
+            EllaSortColumn::Sent => a.sent_bytes.cmp(&b.sent_bytes),
+            EllaSortColumn::Frames => a.frames.cmp(&b.frames),
         };
         if ascending {
             ord
@@ -160,6 +166,17 @@ fn sort_ella_channel_list(
             ord.reverse()
         }
     });
+    analysis::nest_ella_history_rows(rows);
+}
+
+/// Rows the channel table draws: live rows, plus history rows whose
+/// parent is expanded.
+fn visible_ella_rows(rows: &[analysis::EllaChannelListRow], open: &HashSet<String>) -> Vec<usize> {
+    rows.iter()
+        .enumerate()
+        .filter(|(_, r)| r.history.is_none() || open.contains(&r.parent))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 impl EllaSamplesViewState {
@@ -1659,6 +1676,7 @@ impl EventExplorerApp {
         let title_rates: HashMap<String, Option<f64>> = self
             .ella_channel_list
             .iter()
+            .filter(|r| r.history.is_none())
             .map(|r| (r.short_label.clone(), r.rx_rate_mbps))
             .collect();
         let clicked = {
@@ -2987,7 +3005,13 @@ impl EventExplorerApp {
             self.ella_sort_ascending,
         );
         let n_sessions = self.ella_profile.channels.len();
-        let n = self.ella_channel_list.len();
+        let n = self
+            .ella_channel_list
+            .iter()
+            .filter(|r| !r.synthetic)
+            .count();
+        let visible = visible_ella_rows(&self.ella_channel_list, &self.ella_history_open);
+        let mut toggle: Option<String> = None;
 
         ui.add_space(12.0);
         ui.heading(format!(
@@ -3014,7 +3038,7 @@ impl EventExplorerApp {
             .map(|c| (c.provider_id, c.session_id))
             .collect();
 
-        ui.push_id("ella_channel_list_cols6", |ui| {
+        ui.push_id("ella_channel_list_cols7", |ui| {
             TableBuilder::new(ui)
                 .striped(true)
                 .resizable(true)
@@ -3022,10 +3046,13 @@ impl EventExplorerApp {
                 // Node holds a merged label like `Server + Relay`.
                 .column(Column::exact(104.0))
                 .column(Column::auto().at_least(100.0))
-                .column(Column::exact(78.0))
-                .column(Column::remainder().at_least(280.0))
+                .column(Column::exact(116.0))
+                .column(Column::remainder().at_least(280.0).clip(true))
                 .column(Column::exact(70.0))
                 .column(Column::auto().at_least(70.0))
+                .column(Column::auto().at_least(60.0))
+                .column(Column::auto().at_least(70.0))
+                .column(Column::auto().at_least(60.0))
                 .column(Column::exact(62.0))
                 .column(Column::exact(62.0))
                 .column(Column::exact(70.0))
@@ -3044,6 +3071,9 @@ impl EventExplorerApp {
                         (EllaSortColumn::Name, "Name"),
                         (EllaSortColumn::Duration, "Duration"),
                         (EllaSortColumn::Clients, "Clients"),
+                        (EllaSortColumn::Joins, "Joins"),
+                        (EllaSortColumn::Sent, "Sent"),
+                        (EllaSortColumn::Frames, "Frames"),
                         (EllaSortColumn::Rate, "Rate"),
                         (EllaSortColumn::Frame, "Frame"),
                         (EllaSortColumn::Stretch, "Stretch"),
@@ -3081,6 +3111,14 @@ impl EventExplorerApp {
                                 resp = resp.on_hover_text(
                                     "CHANNEL_ERROR events for this title (all reincarnations).",
                                 );
+                            } else if col == EllaSortColumn::Joins {
+                                resp = resp.on_hover_text("SUBSCRIBER_JOINED, all nodes.");
+                            } else if col == EllaSortColumn::Sent {
+                                resp = resp.on_hover_text(
+                                    "Bytes sent to subscribers, all nodes: downstream CHANNEL_TOTALS object bytes × live subscribers, else SUBSCRIBER_LEAVE bytes.",
+                                );
+                            } else if col == EllaSortColumn::Frames {
+                                resp = resp.on_hover_text("Frames on the node that logged the most.");
                             }
                             if resp.clicked() {
                                 if self.ella_sort_column == col {
@@ -3094,9 +3132,12 @@ impl EventExplorerApp {
                     }
                 })
                 .body(|body| {
-                    body.rows(text_height * 1.4, n, |mut row| {
-                        let r = &self.ella_channel_list[row.index()];
-                        row.set_selected(open.contains(&(r.provider_id, r.session_id)));
+                    body.rows(text_height * 1.4, visible.len(), |mut row| {
+                        let r = &self.ella_channel_list[visible[row.index()]];
+                        row.set_selected(
+                            !r.synthetic && open.contains(&(r.provider_id, r.session_id)),
+                        );
+                        let mut toggled = false;
                         row.col(|ui| {
                             ui.label(&r.node);
                         });
@@ -3104,7 +3145,31 @@ impl EventExplorerApp {
                             ui.label(&r.ids_label);
                         });
                         row.col(|ui| {
-                            ui.label(&r.short_label);
+                            if let Some(idx) = r.history {
+                                ui.add_space(14.0);
+                                ui.label(format!("r={idx}"));
+                            } else if r.history_count > 0 {
+                                let expanded = self.ella_history_open.contains(&r.parent);
+                                let icon = if expanded { "⏷" } else { "⏵" };
+                                if ui
+                                    .small_button(icon)
+                                    .on_hover_text(format!(
+                                        "{} history (r=N) channels",
+                                        r.history_count
+                                    ))
+                                    .clicked()
+                                {
+                                    toggled = true;
+                                }
+                                if r.synthetic {
+                                    ui.label(RichText::new(&r.short_label).italics())
+                                        .on_hover_text("Live channel not in this capture");
+                                } else {
+                                    ui.label(&r.short_label);
+                                }
+                            } else {
+                                ui.label(&r.short_label);
+                            }
                         });
                         row.col(|ui| {
                             ui.label(if r.channel_name.is_empty() {
@@ -3118,6 +3183,15 @@ impl EventExplorerApp {
                         });
                         row.col(|ui| {
                             ui.label(format!("{}", r.peak_subscribers));
+                        });
+                        row.col(|ui| {
+                            ui.label(format_count(r.joins));
+                        });
+                        row.col(|ui| {
+                            ui.label(format_bytes(r.sent_bytes));
+                        });
+                        row.col(|ui| {
+                            ui.label(format_count(r.frames));
                         });
                         row.col(|ui| {
                             ui.label(analysis::format_ella_rx_rate(r.rx_rate_mbps));
@@ -3137,12 +3211,19 @@ impl EventExplorerApp {
                         row.col(|ui| {
                             ui.label(format!("{}", r.event_count));
                         });
-                        if row.response().clicked() {
+                        if toggled || (r.synthetic && row.response().clicked()) {
+                            toggle = Some(r.parent.clone());
+                        } else if row.response().clicked() {
                             selected = Some((r.provider_id, r.session_id));
                         }
                     });
                 });
         });
+        if let Some(parent) = toggle {
+            if !self.ella_history_open.remove(&parent) {
+                self.ella_history_open.insert(parent);
+            }
+        }
         if let Some((pid, sid)) = selected {
             self.select_ella_channel(pid, sid);
         }
