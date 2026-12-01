@@ -103,8 +103,9 @@ fn payload_detail(p: &EllaPayload) -> String {
             code,
             instance_id,
             detail,
+            requested,
         } => format!(
-            "{} instance={instance_id} detail={detail}",
+            "{} instance={instance_id} detail={detail} requested={requested}",
             ella_error_code_name(*code)
         ),
         EllaPayload::ObjectState {

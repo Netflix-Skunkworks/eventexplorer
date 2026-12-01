@@ -1401,6 +1401,7 @@ pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("code", 0, 1),
             ExpectedField::new("instance_id", 1, 4),
             ExpectedField::new("detail", 5, 4),
+            ExpectedField::new("requested", 9, 4),
         ],
     },
     ExpectedEvent {

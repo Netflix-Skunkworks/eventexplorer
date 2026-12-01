@@ -8267,6 +8267,7 @@ mod tests {
                         code: 4,
                         instance_id: 0,
                         detail: 0,
+                        requested: 0,
                     },
                 ),
             ],
@@ -8315,6 +8316,7 @@ mod tests {
                     code,
                     instance_id: 0,
                     detail: 0,
+                    requested: 0,
                 },
             )
         };

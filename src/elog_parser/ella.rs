@@ -203,11 +203,12 @@ pub fn ingest_ella_relay(
             true
         }
         EVT_ELLA_RELAY_CHANNEL_ERROR if r.typed() || size >= 9 => {
-            let packed = r.typed() || size < 12;
+            let packed = r.typed() || size < 12 || size == 13;
             let payload = EllaPayload::ChannelError {
                 code: r.u8("code", 0),
                 instance_id: r.u32("instance_id", if packed { 1 } else { 4 }),
                 detail: r.u32("detail", if packed { 5 } else { 8 }),
+                requested: r.u32("requested", if packed { 9 } else { 12 }),
             };
             push_event(
                 prof,
@@ -1542,6 +1543,25 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(prof.channels[&(6, 7)].event_count, 1);
+    }
+
+    #[test]
+    fn packed_channel_error_requested() {
+        let mut prof = EllaProfile::default();
+        let mut error = vec![9];
+        error.extend_from_slice(&3u32.to_le_bytes());
+        error.extend_from_slice(&5u32.to_le_bytes());
+        error.extend_from_slice(&8u32.to_le_bytes());
+        assert!(ingest(&mut prof, 7, EVT_ELLA_RELAY_CHANNEL_ERROR, &error));
+        assert!(matches!(
+            prof.events[0].payload,
+            EllaPayload::ChannelError {
+                code: 9,
+                instance_id: 3,
+                detail: 5,
+                requested: 8,
+            }
+        ));
     }
 
     #[test]

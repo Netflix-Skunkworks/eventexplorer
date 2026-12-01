@@ -795,6 +795,7 @@ pub enum EllaPayload {
         code: u8,
         instance_id: u32,
         detail: u32,
+        requested: u32,
     },
     RelayError {
         code: u8,
