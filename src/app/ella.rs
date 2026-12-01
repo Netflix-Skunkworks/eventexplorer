@@ -1557,47 +1557,25 @@ impl EventExplorerApp {
                 v.server_subs_total.as_slice(),
             )
         });
-        let raw = [
+        let lines: Vec<PlotLine<'_>> = [
             ("TCP Established", COLOR_TCP_ESTAB, tcp),
             ("Fanout Relay Subscribers", series_color(0), relay),
             ("Fanout Server Subscribers", series_color(1), server),
-        ];
-        let (mut data_lo, mut data_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for (_, _, d) in &raw {
-            if let (Some(first), Some(last)) = (d.first(), d.last()) {
-                data_lo = data_lo.min(first[0]);
-                data_hi = data_hi.max(last[0]);
-            }
-        }
-        if !data_lo.is_finite() {
+        ]
+        .into_iter()
+        .filter(|(_, _, d)| !d.is_empty())
+        .map(|(name, color, data)| PlotLine {
+            name: name.to_string(),
+            color,
+            data,
+        })
+        .collect();
+        if lines.is_empty() {
             return;
         }
-        if data_hi <= data_lo {
-            data_hi = data_lo + 1.0;
-        }
-        let [vx0, vx1] = seed_view_x(seed.0, seed.1, data_lo, data_hi);
-        let binned: Vec<(&str, Color32, Vec<[f64; 2]>)> = raw
-            .iter()
-            .filter(|(_, _, d)| !d.is_empty())
-            .map(|&(name, color, d)| {
-                (
-                    name,
-                    color,
-                    analysis::step_series_bins(d, vx0, vx1, cursor.plot_bins),
-                )
-            })
-            .collect();
-        let lines: Vec<PlotLine<'_>> = binned
-            .iter()
-            .map(|(name, color, data)| PlotLine {
-                name: name.to_string(),
-                color: *color,
-                data,
-            })
-            .collect();
         ui.add_space(6.0);
         ui.strong(RichText::new("Network Peers by Transport").size(14.0));
-        draw_series_plot(
+        draw_step_series_plot(
             ui,
             "network_peers_plot",
             "Peers",

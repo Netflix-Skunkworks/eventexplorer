@@ -168,7 +168,7 @@ impl EventExplorerApp {
             }
         };
 
-        draw_series_plot(
+        draw_step_series_plot(
             ui,
             "origin_segments_plot",
             unit,

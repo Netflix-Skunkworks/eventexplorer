@@ -3838,6 +3838,7 @@ impl EventExplorerApp {
 
             let y_axis_count = agg_y_axis("Sessions");
             let count_top = agg.peak_paced.max(agg.peak_unpaced);
+            let count_view = seed_view_x(agg_seed.0, agg_seed.1, 0.0, agg.time_max.max(1.0));
             self.agg_time_axis.apply(ui.ctx(), "agg_session_count_plot");
             let mut count_plot = Plot::new("agg_session_count_plot")
                 .height(cursor.plot_h(ui))
@@ -3863,8 +3864,12 @@ impl EventExplorerApp {
             }
             let resp = count_plot.show(ui, |plot_ui| {
                     if !agg.session_count_paced.is_empty() {
-                        let stepped =
-                            analysis::to_step_post(&agg.session_count_paced);
+                        let stepped = analysis::step_series_bins(
+                            &agg.session_count_paced,
+                            count_view[0],
+                            count_view[1],
+                            cursor.plot_bins,
+                        );
                         plot_ui.line(
                             Line::new(PlotPoints::new(stepped))
                                 .color(COLOR_CWND)
@@ -3873,8 +3878,12 @@ impl EventExplorerApp {
                         );
                     }
                     if !agg.session_count_unpaced.is_empty() {
-                        let stepped =
-                            analysis::to_step_post(&agg.session_count_unpaced);
+                        let stepped = analysis::step_series_bins(
+                            &agg.session_count_unpaced,
+                            count_view[0],
+                            count_view[1],
+                            cursor.plot_bins,
+                        );
                         plot_ui.line(
                             Line::new(PlotPoints::new(stepped))
                                 .color(COLOR_COUNT_UNPACED)
@@ -4633,15 +4642,20 @@ impl EventExplorerApp {
         let hidden = PlotMemory::load(ui.ctx(), egui::Id::new("agg_tcp_states_plot"))
             .map(|m| m.hidden_items)
             .unwrap_or_default();
+        let bin =
+            |d: &[[f64; 2]]| analysis::step_series_bins(d, view[0], view[1], cursor.plot_bins);
+        let estab_bins = bin(&st.estab);
+        let other_bins: Vec<Vec<[f64; 2]>> = st.others.iter().map(|l| bin(&l.data)).collect();
+        let bins_peak = |d: &[[f64; 2]]| d.iter().map(|p| p[1]).fold(0.0_f64, f64::max);
         let mut y_peak = 0.0_f64;
         if !hidden.contains("established") {
-            y_peak = y_peak.max(step_peak_in_view(&st.estab, view));
+            y_peak = y_peak.max(bins_peak(&estab_bins));
         }
-        for line in &st.others {
+        for (line, b) in st.others.iter().zip(&other_bins) {
             if hidden.contains(line.name) {
                 continue;
             }
-            y_peak = y_peak.max(step_peak_in_view(&line.data, view));
+            y_peak = y_peak.max(bins_peak(b));
         }
         let y_top = y_axis_top(y_peak);
         let mut tcp_states_plot = Plot::new("agg_tcp_states_plot")
@@ -4673,33 +4687,18 @@ impl EventExplorerApp {
         let resp = tcp_states_plot.show(ui, |plot_ui| {
             plot_ui.set_plot_bounds(PlotBounds::from_min_max([seed.0, 0.0], [seed.1, y_top]));
             plot_ui.set_auto_bounds(Vec2b::new(false, false));
-            // Downsample each state series to the visible window every
-            // frame (like the interface/RPS panels) instead of cloning
-            // and plotting every raw sample. On large captures the raw
-            // path is O(all samples) per frame and was the dominant
-            // System-tab render cost. `downsample_mean` returns the exact
-            // visible slice once it fits under MAX_DISPLAY_POINTS, so
-            // zoomed-in detail is preserved.
             plot_ui.line(
-                Line::new(PlotPoints::from(downsample_mean(
-                    &st.estab,
-                    view,
-                    MAX_DISPLAY_POINTS,
-                )))
-                .color(COLOR_TCP_ESTAB)
-                .width(1.5_f32)
-                .name("established"),
+                Line::new(PlotPoints::from(estab_bins.clone()))
+                    .color(COLOR_TCP_ESTAB)
+                    .width(1.5_f32)
+                    .name("established"),
             );
-            for (i, line) in st.others.iter().enumerate() {
+            for (i, (line, b)) in st.others.iter().zip(&other_bins).enumerate() {
                 plot_ui.line(
-                    Line::new(PlotPoints::from(downsample_mean(
-                        &line.data,
-                        view,
-                        MAX_DISPLAY_POINTS,
-                    )))
-                    .color(series_color(i))
-                    .width(1.2_f32)
-                    .name(line.name),
+                    Line::new(PlotPoints::from(b.clone()))
+                        .color(series_color(i))
+                        .width(1.2_f32)
+                        .name(line.name),
                 );
             }
         });
@@ -5843,8 +5842,8 @@ impl EventExplorerApp {
             }
         }
 
-        // RTT and Rate follow the Time buckets slider. Send State and
-        // Sizes stay on the point-count downsample.
+        // Every session time series follows the Time buckets slider.
+        // Sizes keep each bucket's min and max packet.
         let view_range = pv.time_axis.view_x.unwrap_or([pv.x_min, pv.x_max]);
         let nbins = self.plot_bins;
         let ds_rtt = bucket_series(&pv.raw_rtt, view_range, nbins);
@@ -5856,15 +5855,15 @@ impl EventExplorerApp {
         let ds_goodput = bucket_series(&pv.raw_goodput, view_range, nbins);
         let ds_pacing = bucket_series(&pv.raw_pacing, view_range, nbins);
         let ds_ack_rate = bucket_series(&pv.raw_ack_rate, view_range, nbins);
-        let ds_cwnd = prepare_series(&pv.raw_cwnd, view_range, MAX_DISPLAY_POINTS);
-        let ds_ssthresh = prepare_series(&pv.raw_ssthresh, view_range, MAX_DISPLAY_POINTS);
-        let ds_inflight = prepare_series(&pv.raw_inflight, view_range, MAX_DISPLAY_POINTS);
-        let ds_peer_rwnd = prepare_series(&pv.raw_peer_rwnd, view_range, MAX_DISPLAY_POINTS);
-        let ds_sndbuf = prepare_series(&pv.raw_sndbuf, view_range, MAX_DISPLAY_POINTS);
-        let ds_sacked = prepare_series(&pv.raw_sacked, view_range, MAX_DISPLAY_POINTS);
-        let ds_send_size = downsample_raw(&pv.raw_send_size, view_range, MAX_DISPLAY_POINTS);
-        let ds_rtx_size = downsample_raw(&pv.raw_retx_size, view_range, MAX_DISPLAY_POINTS);
-        let ds_ack_size = downsample_raw(&pv.raw_ack_size, view_range, MAX_DISPLAY_POINTS);
+        let ds_cwnd = bucket_series(&pv.raw_cwnd, view_range, nbins);
+        let ds_ssthresh = bucket_series(&pv.raw_ssthresh, view_range, nbins);
+        let ds_inflight = bucket_series(&pv.raw_inflight, view_range, nbins);
+        let ds_peer_rwnd = bucket_series(&pv.raw_peer_rwnd, view_range, nbins);
+        let ds_sndbuf = bucket_series(&pv.raw_sndbuf, view_range, nbins);
+        let ds_sacked = bucket_series(&pv.raw_sacked, view_range, nbins);
+        let ds_send_size = minmax_time_bins(&pv.raw_send_size, view_range, nbins);
+        let ds_rtx_size = minmax_time_bins(&pv.raw_retx_size, view_range, nbins);
+        let ds_ack_size = minmax_time_bins(&pv.raw_ack_size, view_range, nbins);
 
         // Build CDFs from data in the current view window
         let cdf_from_range = |raw: &[[f64; 2]], range: [f64; 2]| -> Vec<[f64; 2]> {

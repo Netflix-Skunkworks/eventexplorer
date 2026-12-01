@@ -130,8 +130,8 @@ cargo build --release
   [Plot chrome (required)](docs/architecture.md#plot-chrome-required).
 - **Every time-series plot follows Time buckets.** Bin each series to
   `cursor.plot_bins` equal buckets over the visible window
-  (`step_series_bins` for gauges/occupancy, the `*_bins` helpers for
-  rates) before drawing. Raw points or `downsample_mean` ignore the
+  (`draw_step_series_plot` / `step_series_bins` for gauges and
+  occupancy, the `*_bins` helpers for rates) before drawing. Raw points or `downsample_mean` ignore the
   tab-bar gear's Time buckets setting (Nick, 2026-12-01). See
   [Bin time series to the visible window](docs/architecture.md#bin-time-series-to-the-visible-window-default).
 - **A plot with no data draws nothing.** Return before the title when

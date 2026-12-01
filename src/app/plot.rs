@@ -106,6 +106,45 @@ pub fn seed_view_x(seed_lo: f64, seed_hi: f64, data_lo: f64, data_hi: f64) -> [f
     }
 }
 
+/// Each of `nbins` equal-time buckets over `view_range` keeps its
+/// smallest and largest point, in time order. Data must be sorted by x.
+pub fn minmax_time_bins(data: &[[f64; 2]], view_range: [f64; 2], nbins: usize) -> Vec<[f64; 2]> {
+    let [lo, hi] = view_range;
+    if data.is_empty() || nbins == 0 || hi <= lo {
+        return Vec::new();
+    }
+    let w = (hi - lo) / nbins as f64;
+    let start = data.partition_point(|p| p[0] < lo);
+    let end = data.partition_point(|p| p[0] <= hi);
+    let mut out = Vec::with_capacity(nbins * 2);
+    let mut i = start;
+    while i < end {
+        let b = (((data[i][0] - lo) / w) as usize).min(nbins - 1);
+        let b_hi = lo + (b + 1) as f64 * w;
+        let (mut mn, mut mx) = (data[i], data[i]);
+        i += 1;
+        while i < end && (data[i][0] < b_hi || b == nbins - 1) {
+            if data[i][1] < mn[1] {
+                mn = data[i];
+            }
+            if data[i][1] > mx[1] {
+                mx = data[i];
+            }
+            i += 1;
+        }
+        if mn[0] <= mx[0] {
+            out.push(mn);
+            if mx != mn {
+                out.push(mx);
+            }
+        } else {
+            out.push(mx);
+            out.push(mn);
+        }
+    }
+    out
+}
+
 /// Downsample raw data to `max_points` using min-max bucketing, filtered to
 /// the visible x-range.  Data must be sorted by x.
 pub fn downsample_raw(data: &[[f64; 2]], view_range: [f64; 2], max_points: usize) -> Vec<[f64; 2]> {
@@ -1241,6 +1280,16 @@ mod tests {
         // Zoom past the series falls back to the data extent.
         assert_eq!(seed_view_x(80.0, 90.0, 0.0, 75.0), [0.0, 75.0]);
         assert_eq!(seed_view_x(0.0, 0.0, 0.0, 0.0), [0.0, 1.0]);
+    }
+
+    #[test]
+    fn minmax_time_bins_keeps_each_buckets_extremes() {
+        let raw = [[0.1, 5.0], [0.2, 1.0], [0.3, 9.0], [1.5, 4.0]];
+        assert_eq!(
+            minmax_time_bins(&raw, [0.0, 2.0], 2),
+            vec![[0.2, 1.0], [0.3, 9.0], [1.5, 4.0]]
+        );
+        assert_eq!(minmax_time_bins(&raw, [0.0, 2.0], 1).len(), 2);
     }
 
     #[test]

@@ -986,17 +986,19 @@ the visible `view_x` window — they do **not** draw raw points or
 mean-downsample to a fixed pixel count. The count is
 `EventExplorerApp::plot_bins` (default `STACK_BINS`, 250), set from
 the tab-bar gear and carried on `SysCursor` for the frame. This is the
-default plotting model; a new time-series plot should use it unless it
-has a specific reason not to. CPU Usage passes the same count as
-`target_bins` (bin width still rounds to a tidy step). Session RTT and
-Rate time-weight through `bucket_series`.
+required plotting model: every time-series plot follows Time buckets.
+CPU Usage passes the same count as `target_bins` (bin width still
+rounds to a tidy step). Session RTT, Rate, and Send State time-weight
+through `bucket_series`; Sizes keep each bucket's min and max packet
+through `minmax_time_bins` (`src/app/plot.rs`).
 
 - Step / gauge series (occupancy, rates held between samples,
   cumulative counters): `step_series_bins` (`src/analysis/samples.rs`)
   time-weights each held value across the bins it covers and holds a
-  frozen value across the whole window. `bin_channel_plot_lines` +
+  frozen value across the whole window. `draw_step_series_plot`
+  (`src/app/samples.rs`) and `bin_channel_plot_lines` +
   `draw_channel_binned_lines` (`src/app/ella.rs`) are the ready-made
-  draw path.
+  draw paths.
 - Stacked per-title areas: `occupancy_stack_bins` via
   `draw_named_stack`.
 - Cumulative counters that should read as a rate: diff first

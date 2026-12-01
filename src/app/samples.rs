@@ -645,6 +645,57 @@ pub(crate) fn draw_series_plot(
     );
 }
 
+/// Bin each line's step series to `cursor.plot_bins` buckets over the
+/// visible window, so the plot follows Time buckets.
+pub(crate) fn step_bin_lines(
+    lines: &[PlotLine<'_>],
+    seed: (f64, f64, bool),
+    nbins: usize,
+) -> Vec<Vec<[f64; 2]>> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for l in lines {
+        if let (Some(f), Some(e)) = (l.data.first(), l.data.last()) {
+            lo = lo.min(f[0]);
+            hi = hi.max(e[0]);
+        }
+    }
+    if !lo.is_finite() {
+        return lines.iter().map(|_| Vec::new()).collect();
+    }
+    if hi <= lo {
+        hi = lo + 1.0;
+    }
+    let [vx0, vx1] = seed_view_x(seed.0, seed.1, lo, hi);
+    lines
+        .iter()
+        .map(|l| analysis::step_series_bins(l.data, vx0, vx1, nbins))
+        .collect()
+}
+
+/// [`draw_series_plot`] over step series binned by [`step_bin_lines`].
+pub(crate) fn draw_step_series_plot(
+    ui: &mut egui::Ui,
+    plot_id: &str,
+    y_label: &str,
+    height: f32,
+    lines: &[PlotLine<'_>],
+    cursor: &mut SysCursor,
+    seed: (f64, f64, bool),
+) {
+    let bins = step_bin_lines(lines, seed, cursor.plot_bins);
+    let binned: Vec<PlotLine<'_>> = lines
+        .iter()
+        .zip(&bins)
+        .filter(|(_, b)| !b.is_empty())
+        .map(|(l, b)| PlotLine {
+            name: l.name.clone(),
+            color: l.color,
+            data: b,
+        })
+        .collect();
+    draw_series_plot(ui, plot_id, y_label, height, &binned, cursor, seed);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_series_plot_marked(
     ui: &mut egui::Ui,
@@ -2942,7 +2993,7 @@ impl EventExplorerApp {
                     data: &series.deny_pct,
                 },
             ];
-            draw_series_plot(
+            draw_step_series_plot(
                 ui,
                 "stars_pressure_plot",
                 "%",
@@ -2984,7 +3035,7 @@ impl EventExplorerApp {
                     data: &series.slot_budget_kb,
                 },
             ];
-            draw_series_plot(
+            draw_step_series_plot(
                 ui,
                 "stars_budget_plot",
                 "KB",

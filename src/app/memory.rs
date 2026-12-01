@@ -225,9 +225,9 @@ impl EventExplorerApp {
         let mut y_peak = 0.0_f64;
         let mut drawn: Vec<(&str, Color32, bool, Vec<[f64; 2]>)> = Vec::with_capacity(lines.len());
         for (name, color, dashed, data) in lines {
-            let ds = downsample_mean(data, view, MAX_DISPLAY_POINTS);
+            let ds = analysis::step_series_bins(data, view[0], view[1], cursor.plot_bins);
             if !hidden.contains(name) {
-                y_peak = y_peak.max(step_peak_in_view(data, view));
+                y_peak = ds.iter().map(|p| p[1]).fold(y_peak, f64::max);
             }
             drawn.push((name, color, dashed, ds));
         }
@@ -317,7 +317,7 @@ impl EventExplorerApp {
             color: COLOR_MEM_SWAP,
             data: &series.swap_used,
         }];
-        draw_series_plot(
+        draw_step_series_plot(
             ui,
             SWAP_PLOT_ID,
             "GiB",
