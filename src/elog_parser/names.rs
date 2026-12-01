@@ -472,6 +472,9 @@ pub fn ella_error_code_name(v: u8) -> &'static str {
         5 => "PACKET_VERIFY_FAILED",
         6 => "LEAVE_CHANNEL_NOT_FOUND",
         7 => "LEAVE_CLIENT_NOT_FOUND",
+        8 => "HISTORY_NOT_SUPPORTED",
+        9 => "HISTORY_INDEX_RANGE",
+        10 => "HISTORY_NEEDS_RQ",
         _ => "?",
     }
 }
