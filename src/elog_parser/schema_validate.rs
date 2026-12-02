@@ -1684,6 +1684,28 @@ pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("max_overshoot_us", 28, 4),
         ],
     },
+    // rings_wired and rings_catch_all appended.
+    ExpectedEvent {
+        event_id: EVT_ELLA_RELAY_OFFLOAD_STATS,
+        fields: &[
+            ExpectedField::new("send_seq_ok", 0, 4),
+            ExpectedField::new("send_seq_stale", 4, 4),
+            ExpectedField::new("rxring_routed", 8, 4),
+            ExpectedField::new("rxring_else_gate", 12, 4),
+            ExpectedField::new("rxring_else_unreg", 16, 4),
+            ExpectedField::new("rxring_else_malformed", 20, 4),
+            ExpectedField::new("rxring_truncated", 24, 4),
+            ExpectedField::new("rxring_dropped_unreg", 28, 4),
+            ExpectedField::new("rxring_result", 32, 4),
+            ExpectedField::new("rxring_port", 36, 4),
+            ExpectedField::new("rxring_errno", 40, 4),
+            ExpectedField::new("rxring_region_bytes", 44, 4),
+            ExpectedField::new("rxring_else_nocls", 48, 4),
+            ExpectedField::new("catch_overrun", 52, 4),
+            ExpectedField::new("rings_wired", 56, 4),
+            ExpectedField::new("rings_catch_all", 60, 4),
+        ],
+    },
     // catch_overrun appended.
     ExpectedEvent {
         event_id: EVT_ELLA_RELAY_OFFLOAD_STATS,
