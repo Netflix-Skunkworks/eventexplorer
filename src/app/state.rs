@@ -425,6 +425,8 @@ async fn web_ingest(
     .with_ella_profile(&ella_profile, file_info.capture_start)
     .with_nginx_profile(&nginx_profile, file_info.capture_start)
     .with_mem_series(&mem_series);
+    yield_to_browser().await;
+    let views = LoadedViews::build(prog, &ella_profile, &if_profile, file_info.capture_start);
     prog.store_permille(1000);
     prog.set_status("Done");
     Ok((
@@ -442,6 +444,7 @@ async fn web_ingest(
         aggregate,
         schema.hpts_wheel_events,
         mem_series,
+        views,
     ))
 }
 
@@ -777,6 +780,12 @@ impl EventExplorerApp {
                         .with_ella_profile(&ella_profile, file_info.capture_start)
                         .with_nginx_profile(&nginx_profile, file_info.capture_start)
                         .with_mem_series(&mem_series);
+                        let views = LoadedViews::build(
+                            &prog,
+                            &ella_profile,
+                            &if_profile,
+                            file_info.capture_start,
+                        );
                         prog.store_permille(1000);
                         prog.set_status("Done");
                         (
@@ -794,6 +803,7 @@ impl EventExplorerApp {
                             aggregate,
                             schema.hpts_wheel_events,
                             mem_series,
+                            views,
                         )
                     },
                 )
@@ -2750,7 +2760,9 @@ impl EventExplorerApp {
                     aggregate,
                     hpts_wheel_events,
                     mem_series,
+                    views,
                 )) => {
+                    let handoff_start = Instant::now();
                     self.events_tab = EventsTabState::default();
                     // Aggregate-only content (no per-connection sessions):
                     // interface, TCP, ELLA, or NIC-rate samples still make
@@ -2801,7 +2813,7 @@ impl EventExplorerApp {
                         || !hpts_wheel_events.is_empty()
                         || !mem_series.is_empty()
                         || ella_profile.has_channel_counts()
-                        || ella_profile.has_frame_timing()
+                        || views.ella_has_frame_timing
                         || (has_cpu && !summaries.is_empty());
                     // Tab focus: System whenever it has any catalog
                     // content; cpu-only -> Flame; else the lone session.
@@ -2895,25 +2907,25 @@ impl EventExplorerApp {
                     self.cpu_profile = cpu_profile;
                     self.if_profile = if_profile;
                     self.tcp_samples = tcp_sample_profile;
-                    self.ella_has_frame_timing = ella_profile.has_frame_timing();
-                    self.ella_fanout_ids = ella_profile.fanout_provider_ids();
+                    self.ella_has_frame_timing = views.ella_has_frame_timing;
+                    self.ella_fanout_ids = views.ella_fanout_ids;
                     self.ella_profile = Arc::new(ella_profile);
                     self.nginx_has_diag = nginx_profile
                         .events
                         .iter()
                         .any(|e| analysis::NginxDiagKind::of(&e.payload).is_some());
                     self.nginx_profile = nginx_profile;
-                    self.ella_channel_list = analysis::build_ella_channel_list(&self.ella_profile);
-                    self.info_if_bytes = analysis::if_byte_totals(&self.if_profile);
-                    self.ella_info = analysis::ella_relay_summary(&self.ella_profile);
+                    self.ella_channel_list = views.ella_channel_list;
+                    self.info_if_bytes = views.info_if_bytes;
+                    self.ella_info = views.ella_info;
                     self.hpts_has_slot_gate = hpts_wheel_events
                         .iter()
                         .any(|e| matches!(e.payload, HptsWheelPayload::SlotGateSample { .. }));
                     self.hpts_wheel_events = hpts_wheel_events;
                     self.mem_series = mem_series;
-                    self.interfaces_view = None;
+                    self.interfaces_view = Some(views.interfaces_view);
                     self.tcp_samples_view = None;
-                    self.ella_samples_view = None;
+                    self.ella_samples_view = Some(views.ella_samples_view);
                     self.nginx_samples_view = None;
                     self.open_ella_channels.clear();
                     #[cfg(not(target_arch = "wasm32"))]
@@ -3042,6 +3054,7 @@ impl EventExplorerApp {
                     // event, so tabs would sit blank until the user
                     // moves the mouse.
                     ctx.request_repaint();
+                    log_ui_timing("load handoff", handoff_start);
                 }
                 Err(e) => {
                     let prefixed = format!("{file_name}: ");

@@ -154,9 +154,64 @@ type LoadResult = Result<
         AggregateViewState,
         Vec<HptsWheelEvent>,
         analysis::MemSeries,
+        LoadedViews,
     ),
     String,
 >;
+
+/// Views derived from the parsed profiles, built on the load thread so
+/// the handoff and first System-tab frame stay cheap on large captures.
+pub(crate) struct LoadedViews {
+    pub(crate) ella_channel_list: Vec<analysis::EllaChannelListRow>,
+    pub(crate) ella_info: analysis::EllaRelaySummary,
+    pub(crate) info_if_bytes: Vec<analysis::IfByteTotals>,
+    pub(crate) ella_samples_view: EllaSamplesViewState,
+    pub(crate) interfaces_view: InterfacesViewState,
+    pub(crate) ella_has_frame_timing: bool,
+    pub(crate) ella_fanout_ids: Vec<u16>,
+}
+
+impl LoadedViews {
+    pub(crate) fn build(
+        prog: &LoadProgress,
+        ella: &EllaProfile,
+        if_profile: &IfProfile,
+        t0_us: u64,
+    ) -> Self {
+        prog.set_status("Building Fanout views…");
+        Self {
+            ella_channel_list: analysis::build_ella_channel_list(ella),
+            ella_info: analysis::ella_relay_summary(ella),
+            info_if_bytes: analysis::if_byte_totals(if_profile),
+            ella_samples_view: EllaSamplesViewState::new(ella, t0_us),
+            interfaces_view: InterfacesViewState::new(if_profile, t0_us),
+            ella_has_frame_timing: ella.has_frame_timing(),
+            ella_fanout_ids: ella.fanout_provider_ids(),
+        }
+    }
+}
+
+/// `EVENT_EXPLORER_TIMING=1` logs slow UI-thread phases to stderr.
+pub(crate) fn log_ui_timing(what: &str, start: Instant) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("EVENT_EXPLORER_TIMING").is_some()) {
+        eprintln!(
+            "[timing] {what}: {:.1} ms",
+            start.elapsed().as_secs_f64() * 1e3
+        );
+    }
+}
+
+/// Logs the enclosing frame through [`log_ui_timing`] when it takes 50 ms or more.
+pub(crate) struct SlowFrameGuard(pub(crate) Instant);
+
+impl Drop for SlowFrameGuard {
+    fn drop(&mut self) {
+        if self.0.elapsed().as_millis() >= 50 {
+            log_ui_timing("slow frame", self.0);
+        }
+    }
+}
 
 /// The pieces of a baseline capture the flame-graph comparison needs
 /// (everything else the parser produced is dropped).

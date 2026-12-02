@@ -193,6 +193,7 @@ impl eframe::App for EventExplorerApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let _slow_frame = SlowFrameGuard(Instant::now());
         // Fast shutdown. When the user hits the window's close button, the
         // default path lets eframe drop the app, which frees the (potentially
         // multi-gigabyte) parsed capture — millions of per-sample allocations

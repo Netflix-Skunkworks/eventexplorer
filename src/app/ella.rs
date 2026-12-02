@@ -43,6 +43,8 @@ pub struct EllaNodeViewState {
     pub(crate) frame_ratio_views: Vec<EllaFrameRatioView>,
     /// Short-name → color, shared by this node's per-title stacks.
     pub(crate) title_colors: HashMap<String, Color32>,
+    /// Peak / time-weighted average of each `stack` title, for the color-key hover.
+    pub(crate) stack_peak_avg: Vec<(String, f64, Option<f64>)>,
 }
 
 pub struct EllaSamplesViewState {
@@ -258,6 +260,7 @@ impl EllaSamplesViewState {
             };
             let title_colors =
                 ella_title_colors(prof, &[&stack, &rx_stack, &tx_stack], pid, color_off);
+            let stack_peak_avg = stack_peak_avg(&stack.series);
             let cdn = analysis::build_ella_cdn_metrics_plot_for(prof, pid, t0_us);
             let object_timing = analysis::build_ella_object_timing_plot(prof, pid, t0_us);
             nodes.push(EllaNodeViewState {
@@ -276,6 +279,7 @@ impl EllaSamplesViewState {
                 frame_duration_views,
                 frame_ratio_views,
                 title_colors,
+                stack_peak_avg,
             });
         }
         let subs_total = |role: EllaNodeRole| {
@@ -422,9 +426,20 @@ fn ella_title_colors(
         .collect()
 }
 
+fn stack_peak_avg(stack: &[analysis::EllaNamedSeries]) -> Vec<(String, f64, Option<f64>)> {
+    stack
+        .iter()
+        .filter(|s| !is_stack_other(&s.label))
+        .map(|s| {
+            let (peak, avg) = analysis::occupancy_peak_avg(&s.data);
+            (s.label.clone(), peak, avg)
+        })
+        .collect()
+}
+
 fn title_hover_stats(
     rates: &HashMap<String, Option<f64>>,
-    stack: &[analysis::EllaNamedSeries],
+    stack_peak_avg: &[(String, f64, Option<f64>)],
 ) -> HashMap<String, analysis::EllaStackLegendStats> {
     let mut out: HashMap<String, analysis::EllaStackLegendStats> = rates
         .iter()
@@ -438,14 +453,10 @@ fn title_hover_stats(
             )
         })
         .collect();
-    for s in stack {
-        if is_stack_other(&s.label) {
-            continue;
-        }
-        let (peak, avg) = analysis::occupancy_peak_avg(&s.data);
-        let e = out.entry(s.label.clone()).or_default();
+    for (label, peak, avg) in stack_peak_avg {
+        let e = out.entry(label.clone()).or_default();
         e.peak_external = Some(peak.round() as u32);
-        e.avg_external = avg;
+        e.avg_external = *avg;
     }
     out
 }
@@ -1452,6 +1463,7 @@ impl EllaChannelViewState {
         session_id: u64,
         t0_us: u64,
         capture_t_max: f64,
+        show_node: bool,
     ) -> Self {
         let info = prof.channels.get(&(provider_id, session_id));
         let label = info
@@ -1495,7 +1507,6 @@ impl EllaChannelViewState {
             prof,
             &members.iter().map(|(pid, _)| *pid).collect::<Vec<_>>(),
         );
-        let show_node = prof.fanout_provider_ids().len() > 1;
 
         // Plot data + caption iterate the channel's events. Native
         // offloads that; wasm runs it in `new`.
@@ -1700,7 +1711,7 @@ impl EventExplorerApp {
                 }
                 let hover = match kind {
                     FanoutPlot::Subscribers | FanoutPlot::Rx | FanoutPlot::Tx => {
-                        title_hover_stats(&title_rates, &state.nodes[i].stack.series)
+                        title_hover_stats(&title_rates, &state.nodes[i].stack_peak_avg)
                     }
                     _ => HashMap::new(),
                 };
@@ -2366,6 +2377,7 @@ impl EventExplorerApp {
             session_id,
             t0,
             capture_t_max,
+            self.ella_fanout_ids.len() > 1,
         ));
         self.active_tab = Tab::EllaChannel {
             provider_id,
@@ -3239,6 +3251,27 @@ mod tests {
             label: label.into(),
             data: vec![[0.0, 1.0]],
         }
+    }
+
+    #[test]
+    fn title_hover_stats_merge_rates_with_cached_occupancy() {
+        let stack = vec![
+            analysis::EllaNamedSeries {
+                label: "alpha".into(),
+                data: vec![[0.0, 2.0], [1.0, 4.0], [3.0, 0.0]],
+            },
+            named("Other"),
+        ];
+        let cached = stack_peak_avg(&stack);
+        assert_eq!(cached.len(), 1);
+        let rates = HashMap::from([("alpha".to_string(), Some(1.5)), ("beta".to_string(), None)]);
+        let stats = title_hover_stats(&rates, &cached);
+        let alpha = stats["alpha"];
+        assert_eq!(alpha.rate_mbps, Some(1.5));
+        assert_eq!(alpha.peak_external, Some(4));
+        assert_eq!(alpha.avg_external, Some((2.0 + 4.0 * 2.0) / 3.0));
+        assert_eq!(stats["beta"].peak_external, None);
+        assert!(!stats.contains_key("Other"));
     }
 
     #[test]
