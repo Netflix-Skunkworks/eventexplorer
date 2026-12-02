@@ -410,6 +410,7 @@ pub fn ella_lifecycle_reason_name(v: u8) -> &'static str {
         6 => "SUBSCRIBER_REJOINED",
         7 => "UPSTREAM_TIMEOUT",
         8 => "UPSTREAM_REJECTED",
+        9 => "RING_EXHAUSTED",
         _ => "?",
     }
 }

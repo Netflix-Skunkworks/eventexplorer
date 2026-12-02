@@ -728,6 +728,16 @@ pub fn ingest_ella_relay(
                 } else {
                     0
                 },
+                rings_wired: if r.typed() || size >= 64 {
+                    r.u32("rings_wired", 56)
+                } else {
+                    0
+                },
+                rings_catch_all: if r.typed() || size >= 64 {
+                    r.u32("rings_catch_all", 60)
+                } else {
+                    0
+                },
             });
             true
         }
@@ -2640,6 +2650,8 @@ mod tests {
             "rxring_region_bytes",
             "rxring_else_nocls",
             "catch_overrun",
+            "rings_wired",
+            "rings_catch_all",
         ];
         let fields = names
             .iter()
@@ -2656,7 +2668,7 @@ mod tests {
         ))
         .unwrap();
         let mut b = Vec::new();
-        for v in 1..=14u32 {
+        for v in 1..=16u32 {
             b.extend_from_slice(&v.to_le_bytes());
         }
         let mut prof = EllaProfile::default();
@@ -2677,6 +2689,8 @@ mod tests {
         assert_eq!((s.rxring_truncated, s.rxring_overwrites), (7, 0));
         assert_eq!((s.rxring_dropped_unreg, s.rxring_else_nocls), (8, 13));
         assert_eq!(s.catch_overrun, 14);
+        assert_eq!(s.rings_wired, 15);
+        assert_eq!(s.rings_catch_all, 16);
     }
 
     #[test]
