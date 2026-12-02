@@ -533,7 +533,7 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
              7 init failed, 8 evloop failed, 9 opened on a timer"
         );
         println!(
-            "{:>10} {:<8} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>7} {:>6} {:>6} {:>8}",
+            "{:>10} {:<8} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>7} {:>6} {:>6} {:>8}",
             "t(s)",
             "node",
             "seq_ok",
@@ -546,6 +546,7 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
             "overwrite",
             "truncated",
             "drop_unreg",
+            "catch_ovr",
             "rx_open",
             "port",
             "errno",
@@ -554,7 +555,7 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
         for s in &prof.offload_samples {
             let t = s.ts.saturating_sub(capture_start) as f64 / 1_000_000.0;
             println!(
-                "{:>10.3} {:<8} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>7} {:>6} {:>6} {:>8}",
+                "{:>10.3} {:<8} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10} {:>7} {:>6} {:>6} {:>8}",
                 t,
                 prof.node_cli_prefix(s.provider_id),
                 s.send_seq_ok,
@@ -567,6 +568,7 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
                 s.rxring_overwrites,
                 s.rxring_truncated,
                 s.rxring_dropped_unreg,
+                s.catch_overrun,
                 s.rxring_result,
                 s.rxring_port,
                 s.rxring_errno,

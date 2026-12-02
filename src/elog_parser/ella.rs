@@ -723,6 +723,11 @@ pub fn ingest_ella_relay(
                 } else {
                     0
                 },
+                catch_overrun: if r.typed() || size >= 56 {
+                    r.u32("catch_overrun", 52)
+                } else {
+                    0
+                },
             });
             true
         }
@@ -2634,6 +2639,7 @@ mod tests {
             "rxring_errno",
             "rxring_region_bytes",
             "rxring_else_nocls",
+            "catch_overrun",
         ];
         let fields = names
             .iter()
@@ -2650,7 +2656,7 @@ mod tests {
         ))
         .unwrap();
         let mut b = Vec::new();
-        for v in 1..=13u32 {
+        for v in 1..=14u32 {
             b.extend_from_slice(&v.to_le_bytes());
         }
         let mut prof = EllaProfile::default();
@@ -2670,6 +2676,7 @@ mod tests {
         let s = &prof.offload_samples[0];
         assert_eq!((s.rxring_truncated, s.rxring_overwrites), (7, 0));
         assert_eq!((s.rxring_dropped_unreg, s.rxring_else_nocls), (8, 13));
+        assert_eq!(s.catch_overrun, 14);
     }
 
     #[test]

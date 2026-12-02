@@ -913,6 +913,7 @@ pub struct EllaOffloadSample {
     pub rxring_errno: u32,
     pub rxring_region_bytes: u32,
     pub rxring_else_nocls: u32,
+    pub catch_overrun: u32,
 }
 
 /// One `CHANNEL_TOTALS` (id 157) as logged: `CHANNEL_SAMPLE` with the
