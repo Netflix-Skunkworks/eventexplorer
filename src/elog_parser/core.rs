@@ -722,6 +722,7 @@ fn parse_elog_from(
             && !is_nginx
             && !is_machine
             && !is_mem
+            && !schema_by_provider_id.contains_key(&provider_id)
         {
             off += event_length;
             total_skipped += 1;
@@ -820,8 +821,8 @@ fn parse_elog_from(
                 ProviderKind::Symbols
                 | ProviderKind::Process
                 | ProviderKind::Machine
-                | ProviderKind::Mem
-                | ProviderKind::Other => true,
+                | ProviderKind::Mem => true,
+                ProviderKind::Other => false,
             };
             // `IN`/`OUT` carry the per-session plot data, so a divergent
             // decoder for them still rebuilds a typed payload by schema
@@ -882,6 +883,11 @@ fn parse_elog_from(
                     continue;
                 }
             }
+        }
+        if kind == ProviderKind::Other {
+            off += event_length;
+            total_skipped += 1;
+            continue;
         }
         // Split-schema info events whose wire layout differs from the
         // legacy cpu-provider KERNEL_INFO. `ncpus`/`hz` (cpu provider, per

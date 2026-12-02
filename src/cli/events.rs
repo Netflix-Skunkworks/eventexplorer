@@ -157,6 +157,38 @@ pub fn cmd_events(
     }
 }
 
+/// Dump schema-decoded events that no hardcoded decoder claims, optionally
+/// limited to one provider name.
+pub fn cmd_generic(
+    events: &[GenericEvent],
+    providers: &[Provider],
+    capture_start: u64,
+    provider: Option<&str>,
+) {
+    let name = |id: u16| {
+        providers
+            .iter()
+            .find(|p| p.id == id)
+            .map_or("?", |p| p.name.as_str())
+    };
+    let mut n = 0usize;
+    for e in events {
+        let pname = name(e.provider_id);
+        if provider.is_some_and(|f| !pname.eq_ignore_ascii_case(f)) {
+            continue;
+        }
+        n += 1;
+        let t = e.ts.saturating_sub(capture_start) as f64 / 1_000_000.0;
+        println!(
+            "{t:>12.6}  {pname:<10} {:<16} {}",
+            e.event_name, e.formatted
+        );
+    }
+    if n == 0 {
+        println!("No generic events in this capture.");
+    }
+}
+
 pub fn cmd_hexdump(filepath: &str, offset: usize, count: usize) {
     use std::fs;
     let data = match fs::read(filepath) {

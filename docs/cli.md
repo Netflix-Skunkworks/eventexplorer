@@ -113,6 +113,7 @@ peak RSS is roughly the sum of the individual loads.
 | [`nginxconns`](#nginxconns) | nginx connections: close reason, TLS handshake, disk counters. |
 | [`nginxdiag`](#nginxdiag) | nginx problem summary: TLS, cache, upstream, disk and worker stalls. |
 | [`origin`](#origin-segmentscsv-morecsv---raw) | Origin video segments ground truth bitrate alignment. |
+| [`generic`](#generic-provider) | Schema-decoded events with no hardcoded decoder. |
 | [`hptsevents`](#hptsevents-filter) | HPTS timing-wheel scheduler trace (version 2 captures). |
 | [`hptslateness`](#hptslateness) | Callout-lateness and batch-size histograms, with `--start-s` / `--end-s`. |
 | [`hptsgaps`](#hptsgaps-exclude_last_secs) | PROCESSING-slot continuity cross-check. |
@@ -1170,6 +1171,14 @@ elog_cli capture.elog origin day1.csv day2.csv --raw
 - `--raw` dumps one line per segment with `t_s`, `enc1_mbps`, `enc2_mbps`, and `size1_bytes`.
 
 ---
+
+## `generic [provider]`
+
+Dumps every event decoded only from the capture's embedded schema (no
+hardcoded decoder claims it), as capture-relative seconds, provider name,
+event name and the schema's format string. The optional argument keeps one
+provider, case-insensitive (e.g. `generic rxring` for PF_RXRING
+INIT/REGISTER/CLASSIFIER/STATS).
 
 ## `hptsevents [filter]`
 

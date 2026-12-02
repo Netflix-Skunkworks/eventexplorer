@@ -167,6 +167,8 @@ fn print_usage() {
     eprintln!("  starsdiag [flame opts]  interfaces + starsagg + flame in one parse pass --");
     eprintln!("                       use instead of 3 separate invocations on large captures");
     eprintln!("                       (each invocation loads the whole file into memory)");
+    eprintln!("  generic [provider]   Dump schema-decoded events with no hardcoded decoder");
+    eprintln!("                       (e.g. `rxring` INIT/REGISTER/CLASSIFIER/STATS)");
     eprintln!("  hptsevents [filter]  Dump the hpts timing-wheel scheduler trace (ids 0-14,");
     eprintln!("                       v2 captures only); optional filter matches one event");
     eprintln!("                       name (e.g. `PERF_LATENESS`), case-insensitive");
@@ -451,7 +453,7 @@ pub fn run() {
     }
     if !schema.generic_events.is_empty() {
         println!(
-            "  generic_events:  {} (schema-decoded, no hardcoded decoder)",
+            "  generic_events:  {} (schema-decoded, no hardcoded decoder; see `generic`)",
             schema.generic_events.len()
         );
     }
@@ -694,6 +696,12 @@ pub fn run() {
             cmd_rate_collapse(&stars_pace_samples, file_info.capture_start, &args[3..])
         }
         "httpreqs" => cmd_httpreqs(&sessions, file_info.capture_start, &args[3..]),
+        "generic" => cmd_generic(
+            &schema.generic_events,
+            &providers,
+            file_info.capture_start,
+            args.get(3).map(|s| s.as_str()),
+        ),
         "hptsevents" => {
             let filter = args.get(3).map(|s| s.as_str());
             cmd_hpts_events(&schema.hpts_wheel_events, file_info.capture_start, filter);
