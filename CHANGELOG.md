@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-03
+
 ### Added
 
 - Decode ELLA `CLIENT_RX_STATS` (161), one relay worker's client-facing
