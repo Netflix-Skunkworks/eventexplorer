@@ -4150,11 +4150,15 @@ fn payload_instance_id(p: &EllaPayload) -> Option<u32> {
         | EllaPayload::FrameRelay { instance_id, .. }
         | EllaPayload::HistoryPrefetch { instance_id, .. }
         | EllaPayload::HistorySend { instance_id, .. }
+        | EllaPayload::RingState { instance_id, .. }
+        | EllaPayload::RingRepoint { instance_id, .. }
+        | EllaPayload::ControlDrop { instance_id, .. }
         | EllaPayload::ChannelError { instance_id, .. }
         | EllaPayload::RelayError { instance_id, .. } => Some(*instance_id),
         EllaPayload::SessionDestroy
         | EllaPayload::NodeInfo { .. }
-        | EllaPayload::NodeIdentity { .. } => None,
+        | EllaPayload::NodeIdentity { .. }
+        | EllaPayload::RingRegistry { .. } => None,
     }
 }
 
@@ -4164,6 +4168,46 @@ fn channel_event_detail(p: &EllaPayload) -> String {
         EllaPayload::SessionDestroy => String::new(),
         EllaPayload::NodeInfo { role } => ella_role_name(*role).to_string(),
         EllaPayload::NodeIdentity { relay_id } => format!("relay id {relay_id}"),
+        EllaPayload::RingRegistry {
+            max_rings,
+            arena_kb,
+            max_slots,
+            buffer_ms,
+            ..
+        } => format!(
+            "{max_rings} rings  {arena_kb} KiB arena  up to {max_slots} slots  {buffer_ms} ms"
+        ),
+        EllaPayload::RingState {
+            phase,
+            ring_id,
+            channel_id,
+            old_slots,
+            new_slots,
+            ..
+        } => format!(
+            "ring {ring_id} channel {channel_id} {}  {old_slots} -> {new_slots} slots",
+            ella_ring_phase_name(*phase)
+        ),
+        EllaPayload::RingRepoint {
+            action,
+            channel_id,
+            old_ring_id,
+            ring_id,
+            ..
+        } => format!(
+            "ring {old_ring_id} -> {ring_id} channel {channel_id} {}",
+            ella_ring_repoint_name(*action)
+        ),
+        EllaPayload::ControlDrop {
+            msg_type,
+            depth,
+            capacity,
+            dropped,
+            ..
+        } => format!(
+            "control queue full  {}  {depth}/{capacity}  {dropped} dropped",
+            ella_fanout_message_type_name(*msg_type)
+        ),
         EllaPayload::ChannelState {
             state,
             reason,
@@ -7827,6 +7871,10 @@ mod tests {
             EllaPayload::InstanceAttach { .. } => EVT_ELLA_RELAY_INSTANCE_ATTACH,
             EllaPayload::NodeInfo { .. } => EVT_ELLA_RELAY_NODE_INFO,
             EllaPayload::NodeIdentity { .. } => EVT_ELLA_RELAY_NODE_IDENTITY,
+            EllaPayload::RingRegistry { .. } => EVT_ELLA_RELAY_RING_REGISTRY,
+            EllaPayload::RingState { .. } => EVT_ELLA_RELAY_RING_STATE,
+            EllaPayload::RingRepoint { .. } => EVT_ELLA_RELAY_RING_REPOINT,
+            EllaPayload::ControlDrop { .. } => EVT_ELLA_RELAY_CONTROL_DROP,
             EllaPayload::SessionCreate { .. } => EVT_ELLA_RELAY_SESSION_CREATE,
             EllaPayload::SessionDestroy => EVT_ELLA_RELAY_SESSION_DESTROY,
             EllaPayload::ChannelState { .. } => EVT_ELLA_RELAY_CHANNEL_STATE,

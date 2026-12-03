@@ -681,6 +681,64 @@ pub enum EllaPayload {
     NodeIdentity {
         relay_id: u32,
     },
+    /// The relay's in-process ring registry config, at startup and in each
+    /// state dump.
+    RingRegistry {
+        max_rings: u32,
+        arena_kb: u32,
+        slot_size: u32,
+        start_slots: u32,
+        max_slots: u32,
+        buffer_ms: u32,
+        workers: u32,
+    },
+    /// One in-process ring transition. `zone`, `zone_wanted`, `fill` and
+    /// `ring_index` are 0 on builds before corp/ella#643.
+    RingState {
+        phase: u8,
+        reason: u8,
+        instance_id: u32,
+        channel_id: u32,
+        ring_id: u32,
+        old_ring_id: u32,
+        old_slots: u32,
+        new_slots: u32,
+        slot_size: u32,
+        depth: u32,
+        rate_pps: u32,
+        chain: u32,
+        consumers: u32,
+        position: u64,
+        held_kb: u32,
+        arena_used_kb: u32,
+        rings: u32,
+        zone: u8,
+        zone_wanted: u8,
+        fill: u8,
+        ring_index: u32,
+    },
+    /// A grow moving the kernel's PF_RXRING route; `channel_id` is the
+    /// REGISTER key and the ring indexes its `ring_index`.
+    RingRepoint {
+        action: u8,
+        instance_id: u32,
+        channel_id: u32,
+        old_ring_id: u32,
+        ring_id: u32,
+        old_fill: u8,
+        fill: u8,
+        old_ring_index: u32,
+        ring_index: u32,
+    },
+    /// The first control message in a sample interval dropped on a full
+    /// control queue.
+    ControlDrop {
+        instance_id: u32,
+        msg_type: u8,
+        depth: u32,
+        capacity: u32,
+        dropped: u64,
+    },
     SessionCreate {
         channel_name: String,
         version: u8,
@@ -919,6 +977,56 @@ pub struct EllaOffloadSample {
     pub ring_past_final: u32,
 }
 
+/// One `RING_STATS` sample (id 159): the in-process ring registry. The
+/// first four fields and `rings_wired` / `rings_lazy` are levels; the rest
+/// are totals since process start. The zone and repoint fields are 0 on
+/// builds before corp/ella#643.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EllaRingStats {
+    pub ts: u64,
+    pub provider_id: u16,
+    pub rings: u32,
+    pub rings_replaced: u32,
+    pub held_kb: u32,
+    pub arena_used_kb: u32,
+    pub creates: u64,
+    pub create_failed: u64,
+    pub grows: u64,
+    pub grow_failed: u64,
+    pub frees: u64,
+    pub follows: u64,
+    pub hops: u64,
+    pub overwritten: u64,
+    pub truncated: u64,
+    pub publish_no_ring: u64,
+    pub attach_waits: u64,
+    pub wired_kb: u32,
+    pub wired_used_kb: u32,
+    pub lazy_used_kb: u32,
+    pub rings_wired: u32,
+    pub rings_lazy: u32,
+    pub reuse_early: u64,
+    pub repoints: u64,
+    pub quiesce_failed: u64,
+}
+
+/// One `CONTROL_STATS` sample (id 160): one instance's control queue.
+/// `depth_max` is since the previous sample; counts are totals since
+/// process start. `drops` is JOIN, JOIN_NEXT, SWITCH, LEAVE (with
+/// LEAVE_NEXT), KEEPALIVE, RESPONSE, other.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EllaControlStats {
+    pub ts: u64,
+    pub provider_id: u16,
+    pub instance_id: u32,
+    pub capacity: u32,
+    pub depth: u32,
+    pub depth_max: u32,
+    pub enqueued: u64,
+    pub dropped: u64,
+    pub drops: [u64; 7],
+}
+
 /// One `CHANNEL_TOTALS` (id 157) as logged: `CHANNEL_SAMPLE` with the
 /// counters as totals since the channel was created on that instance.
 /// Some builds append `inproc_attached` (a level) and the
@@ -995,6 +1103,8 @@ pub struct EllaProfile {
     pub channel_samples: Vec<EllaChannelSample>,
     pub frame_samples: Vec<EllaFrameSample>,
     pub offload_samples: Vec<EllaOffloadSample>,
+    pub ring_stats: Vec<EllaRingStats>,
+    pub control_stats: Vec<EllaControlStats>,
     pub traffic_samples: Vec<EllaTrafficSample>,
     pub channel_totals: Vec<EllaChannelTotals>,
     pub frame_totals: Vec<EllaFrameTotals>,
@@ -1057,6 +1167,8 @@ impl EllaProfile {
             && self.channel_samples.is_empty()
             && self.frame_samples.is_empty()
             && self.offload_samples.is_empty()
+            && self.ring_stats.is_empty()
+            && self.control_stats.is_empty()
             && self.traffic_samples.is_empty()
             && self.channel_totals.is_empty()
             && self.frame_totals.is_empty()

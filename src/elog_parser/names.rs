@@ -338,6 +338,12 @@ pub fn ella_relay_event_name(id: u32) -> &'static str {
         EVT_ELLA_RELAY_NODE_ERROR => "NODE_ERROR",
         EVT_ELLA_RELAY_NODE_INFO => "NODE_INFO",
         EVT_ELLA_RELAY_NODE_IDENTITY => "NODE_IDENTITY",
+        EVT_ELLA_RELAY_RING_REGISTRY => "RING_REGISTRY",
+        EVT_ELLA_RELAY_CONTROL_DROP => "CONTROL_DROP",
+        EVT_ELLA_RELAY_RING_STATS => "RING_STATS",
+        EVT_ELLA_RELAY_CONTROL_STATS => "CONTROL_STATS",
+        EVT_ELLA_RELAY_RING_STATE => "RING_STATE",
+        EVT_ELLA_RELAY_RING_REPOINT => "RING_REPOINT",
         EVT_ELLA_RELAY_SESSION_CREATE => "SESSION_CREATE",
         EVT_ELLA_RELAY_SESSION_DESTROY => "SESSION_DESTROY",
         EVT_ELLA_RELAY_CHANNEL_STATE => "CHANNEL_STATE",
@@ -471,6 +477,59 @@ pub fn ella_prefetch_phase_name(v: u8) -> &'static str {
         1 => "COMPLETED",
         2 => "FAILED",
         3 => "ABANDONED",
+        _ => "?",
+    }
+}
+
+pub fn ella_ring_phase_name(v: u8) -> &'static str {
+    match v {
+        0 => "CREATED",
+        1 => "REVIVED",
+        2 => "RESIZED",
+        3 => "GROW_FAILED",
+        4 => "CREATE_FAILED",
+        5 => "RETIRED",
+        6 => "FREED",
+        7 => "LIVE",
+        _ => "?",
+    }
+}
+
+pub fn ella_ring_reason_name(v: u8) -> &'static str {
+    match v {
+        0 => "UNSPECIFIED",
+        1 => "CHANNEL_ADD",
+        2 => "RATE_SAMPLE",
+        3 => "LAP",
+        4 => "CHANNEL_REMOVED",
+        5 => "REPLACED",
+        _ => "?",
+    }
+}
+
+pub fn ella_ring_zone_name(v: u8) -> &'static str {
+    match v {
+        0 => "WIRED",
+        1 => "LAZY",
+        _ => "?",
+    }
+}
+
+pub fn ella_ring_fill_name(v: u8) -> &'static str {
+    match v {
+        0 => "USERSPACE",
+        1 => "KERNEL",
+        2 => "CATCH_ALL",
+        _ => "?",
+    }
+}
+
+pub fn ella_ring_repoint_name(v: u8) -> &'static str {
+    match v {
+        0 => "CATCH_ALL",
+        1 => "REMAPPED",
+        2 => "QUIESCED",
+        3 => "READDED",
         _ => "?",
     }
 }

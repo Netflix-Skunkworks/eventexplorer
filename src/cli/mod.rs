@@ -98,6 +98,9 @@ fn print_usage() {
     eprintln!("  ella                 List ELLA channel sessions (`fanout_node`)");
     eprintln!("  ellastats            Dump CHANNEL_COUNT / CHANNEL_COUNT_TOTAL samples");
     eprintln!("  ellaevents [session] Dump ELLA channel-layer events (all, or one session)");
+    eprintln!(
+        "  ellarings [channel]  Dump ELLA in-process ring lifecycle (all, or one channel id)"
+    );
     eprintln!("  nginx                List nginx HTTP requests (session/request/method/status)");
     eprintln!("  nginxstats           Dump nginx completion Gb/s and status mix (250 bins)");
     eprintln!("  nginxevents [session] Dump nginx lifecycle events (all, or one session)");
@@ -680,6 +683,10 @@ pub fn run() {
         "ellaevents" => {
             let filter = args.get(3).and_then(|s| parse_session_id(s));
             cmd_ella_events(&ella_profile, file_info.capture_start, filter);
+        }
+        "ellarings" => {
+            let channel = args.get(3).and_then(|s| s.parse::<u32>().ok());
+            cmd_ella_rings(&ella_profile, file_info.capture_start, channel);
         }
         "nginx" => cmd_nginx(&nginx_profile, file_info.capture_start),
         "nginxstats" => cmd_nginx_stats(&nginx_profile, file_info.capture_start),

@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Decode ELLA ring lifecycle and control-queue events: `RING_REGISTRY`
+  (4), `CONTROL_DROP` (5), `RING_STATS` (159), `CONTROL_STATS` (160),
+  `RING_STATE` (400) and `RING_REPOINT` (401). New `elog_cli ellarings
+  [channel]` dumps the ring lifecycle; `ellastats` prints `RING_STATS`
+  and `CONTROL_STATS` tables.
+
 - Decode ELLA `HISTORY_PREFETCH` (300) and `HISTORY_SEND` (301), the
   origin's history ring prefetches and per-pass sent/miss masks;
   `elog_cli ellaevents` prints them.

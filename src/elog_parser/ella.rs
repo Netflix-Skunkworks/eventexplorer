@@ -692,6 +692,165 @@ pub fn ingest_ella_relay(
             });
             true
         }
+        EVT_ELLA_RELAY_RING_REGISTRY if r.typed() || size >= 28 => {
+            push_event(
+                prof,
+                ts,
+                cpu,
+                tid,
+                provider_id,
+                session_id,
+                event_id,
+                EllaPayload::RingRegistry {
+                    max_rings: r.u32("max_rings", 0),
+                    arena_kb: r.u32("arena_kb", 4),
+                    slot_size: r.u32("slot_size", 8),
+                    start_slots: r.u32("start_slots", 12),
+                    max_slots: r.u32("max_slots", 16),
+                    buffer_ms: r.u32("buffer_ms", 20),
+                    workers: r.u32("workers", 24),
+                },
+            );
+            true
+        }
+        EVT_ELLA_RELAY_RING_STATE if r.typed() || size >= 66 => {
+            let zoned = r.typed() || size >= 73;
+            push_event(
+                prof,
+                ts,
+                cpu,
+                tid,
+                provider_id,
+                session_id,
+                event_id,
+                EllaPayload::RingState {
+                    phase: r.u8("phase", 0),
+                    reason: r.u8("reason", 1),
+                    instance_id: r.u32("instance_id", 2),
+                    channel_id: r.u32("channel_id", 6),
+                    ring_id: r.u32("ring_id", 10),
+                    old_ring_id: r.u32("old_ring_id", 14),
+                    old_slots: r.u32("old_slots", 18),
+                    new_slots: r.u32("new_slots", 22),
+                    slot_size: r.u32("slot_size", 26),
+                    depth: r.u32("depth", 30),
+                    rate_pps: r.u32("rate_pps", 34),
+                    chain: r.u32("chain", 38),
+                    consumers: r.u32("consumers", 42),
+                    position: r.u64("position", 46),
+                    held_kb: r.u32("held_kb", 54),
+                    arena_used_kb: r.u32("arena_used_kb", 58),
+                    rings: r.u32("rings", 62),
+                    zone: if zoned { r.u8("zone", 66) } else { 0 },
+                    zone_wanted: if zoned { r.u8("zone_wanted", 67) } else { 0 },
+                    fill: if zoned { r.u8("fill", 68) } else { 0 },
+                    ring_index: if zoned { r.u32("ring_index", 69) } else { 0 },
+                },
+            );
+            true
+        }
+        EVT_ELLA_RELAY_RING_REPOINT if r.typed() || size >= 27 => {
+            push_event(
+                prof,
+                ts,
+                cpu,
+                tid,
+                provider_id,
+                session_id,
+                event_id,
+                EllaPayload::RingRepoint {
+                    action: r.u8("action", 0),
+                    instance_id: r.u32("instance_id", 1),
+                    channel_id: r.u32("channel_id", 5),
+                    old_ring_id: r.u32("old_ring_id", 9),
+                    ring_id: r.u32("ring_id", 13),
+                    old_fill: r.u8("old_fill", 17),
+                    fill: r.u8("fill", 18),
+                    old_ring_index: r.u32("old_ring_index", 19),
+                    ring_index: r.u32("ring_index", 23),
+                },
+            );
+            true
+        }
+        EVT_ELLA_RELAY_CONTROL_DROP if r.typed() || size >= 21 => {
+            push_event(
+                prof,
+                ts,
+                cpu,
+                tid,
+                provider_id,
+                session_id,
+                event_id,
+                EllaPayload::ControlDrop {
+                    instance_id: r.u32("instance_id", 0),
+                    msg_type: r.u8("msg_type", 4),
+                    depth: r.u32("depth", 5),
+                    capacity: r.u32("capacity", 9),
+                    dropped: r.u64("dropped", 13),
+                },
+            );
+            true
+        }
+        EVT_ELLA_RELAY_RING_STATS if r.typed() || size >= 104 => {
+            let zoned = r.typed() || size >= 148;
+            let z32 = |name, off| if zoned { r.u32(name, off) } else { 0 };
+            let z64 = |name, off| if zoned { r.u64(name, off) } else { 0 };
+            prof.ring_stats.push(EllaRingStats {
+                ts,
+                provider_id,
+                rings: r.u32("rings", 0),
+                rings_replaced: r.u32("rings_replaced", 4),
+                held_kb: r.u32("held_kb", 8),
+                arena_used_kb: r.u32("arena_used_kb", 12),
+                creates: r.u64("creates", 16),
+                create_failed: r.u64("create_failed", 24),
+                grows: r.u64("grows", 32),
+                grow_failed: r.u64("grow_failed", 40),
+                frees: r.u64("frees", 48),
+                follows: r.u64("follows", 56),
+                hops: r.u64("hops", 64),
+                overwritten: r.u64("overwritten", 72),
+                truncated: r.u64("truncated", 80),
+                publish_no_ring: r.u64("publish_no_ring", 88),
+                attach_waits: r.u64("attach_waits", 96),
+                wired_kb: z32("wired_kb", 104),
+                wired_used_kb: z32("wired_used_kb", 108),
+                lazy_used_kb: z32("lazy_used_kb", 112),
+                rings_wired: z32("rings_wired", 116),
+                rings_lazy: z32("rings_lazy", 120),
+                reuse_early: z64("reuse_early", 124),
+                repoints: z64("repoints", 132),
+                quiesce_failed: z64("quiesce_failed", 140),
+            });
+            true
+        }
+        EVT_ELLA_RELAY_CONTROL_STATS if r.typed() || size >= 88 => {
+            let names = [
+                "drop_join",
+                "drop_join_next",
+                "drop_switch",
+                "drop_leave",
+                "drop_keepalive",
+                "drop_response",
+                "drop_other",
+            ];
+            let mut drops = [0u64; 7];
+            for (i, name) in names.iter().enumerate() {
+                drops[i] = r.u64(name, 32 + 8 * i);
+            }
+            prof.control_stats.push(EllaControlStats {
+                ts,
+                provider_id,
+                instance_id: r.u32("instance_id", 0),
+                capacity: r.u32("capacity", 4),
+                depth: r.u32("depth", 8),
+                depth_max: r.u32("depth_max", 12),
+                enqueued: r.u64("enqueued", 16),
+                dropped: r.u64("dropped", 24),
+                drops,
+            });
+            true
+        }
         EVT_ELLA_RELAY_OFFLOAD_STATS if r.typed() || size >= 32 => {
             let tail = r.typed() || size >= 48;
             prof.offload_samples.push(EllaOffloadSample {
@@ -1634,6 +1793,130 @@ mod tests {
                 requested: 8,
             }
         ));
+    }
+
+    #[test]
+    fn packed_ring_and_control_offsets() {
+        let mut prof = EllaProfile::default();
+        let mut b: Vec<u8> = (1..=7u32).flat_map(|v| v.to_le_bytes()).collect();
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_RING_REGISTRY, &b));
+        assert!(matches!(
+            prof.events[0].payload,
+            EllaPayload::RingRegistry {
+                max_rings: 1,
+                buffer_ms: 6,
+                workers: 7,
+                ..
+            }
+        ));
+
+        b = vec![2, 3];
+        for v in 1..=11u32 {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&1000u64.to_le_bytes());
+        for v in [64u32, 128, 5] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(b.len(), 66);
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_RING_STATE, &b));
+        b.extend_from_slice(&[1, 0, 2]);
+        b.extend_from_slice(&9u32.to_le_bytes());
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_RING_STATE, &b));
+        for (i, zoned) in [(1, false), (2, true)] {
+            match &prof.events[i].payload {
+                EllaPayload::RingState {
+                    phase,
+                    reason,
+                    instance_id,
+                    channel_id,
+                    ring_id,
+                    old_ring_id,
+                    new_slots,
+                    consumers,
+                    position,
+                    rings,
+                    zone,
+                    fill,
+                    ring_index,
+                    ..
+                } => {
+                    assert_eq!((*phase, *reason), (2, 3));
+                    assert_eq!((*instance_id, *channel_id, *ring_id), (1, 2, 3));
+                    assert_eq!((*old_ring_id, *new_slots, *consumers), (4, 6, 11));
+                    assert_eq!((*position, *rings), (1000, 5));
+                    let z = if zoned { (1, 2, 9) } else { (0, 0, 0) };
+                    assert_eq!((*zone, *fill, *ring_index), z);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+
+        b = vec![2];
+        for v in [1u32, 7, 3, 4] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&[1, 2]);
+        for v in [10u32, 11] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_RING_REPOINT, &b));
+        assert!(matches!(
+            prof.events[3].payload,
+            EllaPayload::RingRepoint {
+                action: 2,
+                channel_id: 7,
+                old_ring_id: 3,
+                ring_id: 4,
+                old_fill: 1,
+                fill: 2,
+                old_ring_index: 10,
+                ring_index: 11,
+                ..
+            }
+        ));
+
+        b = 5u32.to_le_bytes().to_vec();
+        b.push(0x12);
+        for v in [64u32, 64] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&40u64.to_le_bytes());
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_CONTROL_DROP, &b));
+        assert!(matches!(
+            prof.events[4].payload,
+            EllaPayload::ControlDrop {
+                instance_id: 5,
+                msg_type: 0x12,
+                depth: 64,
+                capacity: 64,
+                dropped: 40,
+            }
+        ));
+
+        b = (1..=4u32).flat_map(|v| v.to_le_bytes()).collect();
+        b.extend((5..=15u64).flat_map(|v| v.to_le_bytes()));
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_RING_STATS, &b));
+        b.extend((16..=20u32).flat_map(|v| v.to_le_bytes()));
+        b.extend((21..=23u64).flat_map(|v| v.to_le_bytes()));
+        assert_eq!(b.len(), 148);
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_RING_STATS, &b));
+        let (old, new) = (&prof.ring_stats[0], &prof.ring_stats[1]);
+        assert_eq!((old.rings, old.creates, old.hops), (1, 5, 11));
+        assert_eq!((old.attach_waits, old.wired_kb, old.repoints), (15, 0, 0));
+        assert_eq!((new.wired_kb, new.rings_lazy), (16, 20));
+        assert_eq!((new.reuse_early, new.quiesce_failed), (21, 23));
+
+        b = (1..=4u32).flat_map(|v| v.to_le_bytes()).collect();
+        b.extend((5..=13u64).flat_map(|v| v.to_le_bytes()));
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_CONTROL_STATS, &b));
+        let c = &prof.control_stats[0];
+        assert_eq!(
+            (c.instance_id, c.capacity, c.depth, c.depth_max),
+            (1, 2, 3, 4)
+        );
+        assert_eq!((c.enqueued, c.dropped), (5, 6));
+        assert_eq!(c.drops, [7, 8, 9, 10, 11, 12, 13]);
     }
 
     #[test]

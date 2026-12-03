@@ -15,6 +15,97 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// One RING_STATE / RING_REPOINT as `ellarings` and `ellaevents` print it.
+fn ring_detail(p: &EllaPayload) -> Option<String> {
+    Some(match p {
+        EllaPayload::RingState {
+            phase,
+            reason,
+            instance_id,
+            channel_id,
+            ring_id,
+            old_ring_id,
+            old_slots,
+            new_slots,
+            slot_size,
+            depth,
+            rate_pps,
+            chain,
+            consumers,
+            position,
+            held_kb,
+            arena_used_kb,
+            rings,
+            zone,
+            zone_wanted,
+            fill,
+            ring_index,
+        } => {
+            let ring = if *old_ring_id != 0 {
+                format!("{old_ring_id}->{ring_id}")
+            } else {
+                ring_id.to_string()
+            };
+            format!(
+                "{} reason={} instance={instance_id} channel={channel_id} ring={ring} index={ring_index} slots={old_slots}->{new_slots}x{slot_size} depth={depth} pps={rate_pps} chain={chain} consumers={consumers} pos={position} zone={}/{} fill={} held_kb={held_kb} arena_kb={arena_used_kb} rings={rings}",
+                ella_ring_phase_name(*phase),
+                ella_ring_reason_name(*reason),
+                ella_ring_zone_name(*zone),
+                ella_ring_zone_name(*zone_wanted),
+                ella_ring_fill_name(*fill)
+            )
+        }
+        EllaPayload::RingRepoint {
+            action,
+            instance_id,
+            channel_id,
+            old_ring_id,
+            ring_id,
+            old_fill,
+            fill,
+            old_ring_index,
+            ring_index,
+        } => format!(
+            "REPOINT {} instance={instance_id} channel={channel_id} ring={old_ring_id}->{ring_id} index={old_ring_index}->{ring_index} fill={}->{}",
+            ella_ring_repoint_name(*action),
+            ella_ring_fill_name(*old_fill),
+            ella_ring_fill_name(*fill)
+        ),
+        _ => return None,
+    })
+}
+
+/// Dump the in-process ring lifecycle (RING_REGISTRY, RING_STATE,
+/// RING_REPOINT), optionally for one channel id.
+pub fn cmd_ella_rings(prof: &EllaProfile, capture_start: u64, channel: Option<u32>) {
+    let mut n = 0usize;
+    for e in &prof.events {
+        let detail = match &e.payload {
+            EllaPayload::RingRegistry { .. } if channel.is_none() => payload_detail(&e.payload),
+            EllaPayload::RingState { channel_id, .. }
+            | EllaPayload::RingRepoint { channel_id, .. } => {
+                if channel.is_some_and(|c| c != *channel_id) {
+                    continue;
+                }
+                ring_detail(&e.payload).unwrap_or_default()
+            }
+            _ => continue,
+        };
+        n += 1;
+        let t = e.ts.saturating_sub(capture_start) as f64 / 1_000_000.0;
+        println!(
+            "{:>10.6}  {:<8}  {:<13}  {}",
+            t,
+            prof.node_cli_prefix(e.provider_id),
+            ella_relay_event_name(e.event_id),
+            detail
+        );
+    }
+    if n == 0 {
+        println!("No RING_REGISTRY / RING_STATE / RING_REPOINT events in this capture.");
+    }
+}
+
 fn payload_detail(p: &EllaPayload) -> String {
     match p {
         EllaPayload::InstanceAttach { instance_id, side } => {
@@ -22,6 +113,30 @@ fn payload_detail(p: &EllaPayload) -> String {
         }
         EllaPayload::NodeInfo { role } => format!("role={}", ella_role_name(*role)),
         EllaPayload::NodeIdentity { relay_id } => format!("relay_id={relay_id}"),
+        EllaPayload::RingRegistry {
+            max_rings,
+            arena_kb,
+            slot_size,
+            start_slots,
+            max_slots,
+            buffer_ms,
+            workers,
+        } => format!(
+            "max_rings={max_rings} arena_kb={arena_kb} slot_size={slot_size} slots={start_slots}-{max_slots} buffer_ms={buffer_ms} workers={workers}"
+        ),
+        EllaPayload::RingState { .. } | EllaPayload::RingRepoint { .. } => {
+            ring_detail(p).unwrap_or_default()
+        }
+        EllaPayload::ControlDrop {
+            instance_id,
+            msg_type,
+            depth,
+            capacity,
+            dropped,
+        } => format!(
+            "instance={instance_id} msg={} depth={depth}/{capacity} dropped={dropped}",
+            ella_fanout_message_type_name(*msg_type)
+        ),
         EllaPayload::SessionCreate {
             channel_name,
             version,
@@ -343,6 +458,8 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
         && prof.channel_samples.is_empty()
         && prof.frame_samples.is_empty()
         && prof.offload_samples.is_empty()
+        && prof.ring_stats.is_empty()
+        && prof.control_stats.is_empty()
     {
         println!(
             "No CHANNEL_COUNT / CHANNEL_COUNT_TOTAL / CHANNEL_SAMPLE / CHANNEL_TOTALS samples in this capture."
@@ -581,6 +698,126 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
                 s.rxring_region_bytes
             );
         }
+    }
+    print_ring_stats(prof, capture_start);
+    print_control_stats(prof, capture_start);
+}
+
+fn print_ring_stats(prof: &EllaProfile, capture_start: u64) {
+    if prof.ring_stats.is_empty() {
+        return;
+    }
+    println!();
+    println!("=== RING_STATS ({} samples) ===", prof.ring_stats.len());
+    println!(
+        "{:>10} {:<8} {:>6} {:>6} {:>9} {:>9} {:>8} {:>7} {:>7} {:>7} {:>7} {:>8} {:>8} {:>10} {:>8} {:>8} {:>7} {:>9} {:>9} {:>9} {:>6} {:>6} {:>6} {:>8} {:>7}",
+        "t(s)",
+        "node",
+        "rings",
+        "repl",
+        "held_kb",
+        "arena_kb",
+        "creates",
+        "c_fail",
+        "grows",
+        "g_fail",
+        "frees",
+        "follows",
+        "hops",
+        "overwrite",
+        "trunc",
+        "no_ring",
+        "att_wait",
+        "wired_kb",
+        "w_used",
+        "l_used",
+        "r_wir",
+        "r_lazy",
+        "early",
+        "repoints",
+        "q_fail"
+    );
+    for s in &prof.ring_stats {
+        let t = s.ts.saturating_sub(capture_start) as f64 / 1_000_000.0;
+        println!(
+            "{:>10.3} {:<8} {:>6} {:>6} {:>9} {:>9} {:>8} {:>7} {:>7} {:>7} {:>7} {:>8} {:>8} {:>10} {:>8} {:>8} {:>7} {:>9} {:>9} {:>9} {:>6} {:>6} {:>6} {:>8} {:>7}",
+            t,
+            prof.node_cli_prefix(s.provider_id),
+            s.rings,
+            s.rings_replaced,
+            s.held_kb,
+            s.arena_used_kb,
+            s.creates,
+            s.create_failed,
+            s.grows,
+            s.grow_failed,
+            s.frees,
+            s.follows,
+            s.hops,
+            s.overwritten,
+            s.truncated,
+            s.publish_no_ring,
+            s.attach_waits,
+            s.wired_kb,
+            s.wired_used_kb,
+            s.lazy_used_kb,
+            s.rings_wired,
+            s.rings_lazy,
+            s.reuse_early,
+            s.repoints,
+            s.quiesce_failed
+        );
+    }
+}
+
+fn print_control_stats(prof: &EllaProfile, capture_start: u64) {
+    if prof.control_stats.is_empty() {
+        return;
+    }
+    println!();
+    println!(
+        "=== CONTROL_STATS ({} samples) ===",
+        prof.control_stats.len()
+    );
+    println!(
+        "{:>10} {:<8} {:>8} {:>5} {:>5} {:>5} {:>10} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7}",
+        "t(s)",
+        "node",
+        "instance",
+        "cap",
+        "depth",
+        "max",
+        "enqueued",
+        "dropped",
+        "join",
+        "join_nx",
+        "switch",
+        "leave",
+        "kalive",
+        "resp",
+        "other"
+    );
+    for s in &prof.control_stats {
+        let t = s.ts.saturating_sub(capture_start) as f64 / 1_000_000.0;
+        let d = &s.drops;
+        println!(
+            "{:>10.3} {:<8} {:>8} {:>5} {:>5} {:>5} {:>10} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7}",
+            t,
+            prof.node_cli_prefix(s.provider_id),
+            s.instance_id,
+            s.capacity,
+            s.depth,
+            s.depth_max,
+            s.enqueued,
+            s.dropped,
+            d[0],
+            d[1],
+            d[2],
+            d[3],
+            d[4],
+            d[5],
+            d[6]
+        );
     }
 }
 

@@ -107,6 +107,7 @@ peak RSS is roughly the sum of the individual loads.
 | [`ella`](#ella) | Fanout channel sessions (`fanout_node`; older captures `ella_relay`). |
 | [`ellastats`](#ellastats) | Fanout occupancy samples. |
 | [`ellaevents`](#ellaevents-session) | Fanout channel lifecycle events. |
+| [`ellarings`](#ellarings-channel) | Fanout in-process ring lifecycle. |
 | [`nginx`](#nginx) | nginx HTTP requests: status, timing, bytes, cache status, upstream tries, abnormal-completion flags, `REQUEST_MESSAGE` lines. |
 | [`nginxstats`](#nginxstats) | nginx completion Gb/s and status mix (250 bins). |
 | [`nginxevents`](#nginxevents-session) | Raw nginx lifecycle and diagnostic events. |
@@ -1093,6 +1094,15 @@ for those. Pass `0` to see global-session events (`INSTANCE_ATTACH`,
 is prefixed with the node. New `NODE_ERROR` records print their distinct
 CAT/JOIN failure code, message type, and binary-decoded peer address when
 those fields apply.
+
+## `ellarings [channel]`
+
+Dumps `RING_REGISTRY`, `RING_STATE` and `RING_REPOINT` in time order,
+optionally for one channel id: each ring's create, grow (old -> new ring
+and slots, reason, depth, rate, replaced chain, consumers), grow and
+create failures, retire and free, the zone it landed in and who fills
+it, and each kernel route repoint. `ellastats` prints the matching
+`RING_STATS` and `CONTROL_STATS` tables.
 
 ## `nginx`
 
