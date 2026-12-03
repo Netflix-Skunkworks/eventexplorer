@@ -851,6 +851,23 @@ pub fn ingest_ella_relay(
             });
             true
         }
+        EVT_ELLA_RELAY_CLIENT_RX_STATS if r.typed() || size >= 64 => {
+            prof.client_rx_stats.push(EllaClientRxStats {
+                ts,
+                provider_id,
+                instance_id: r.u32("instance_id", 0),
+                slots: r.u32("slots", 4),
+                delivered: r.u64("delivered", 8),
+                lost: r.u64("lost", 16),
+                stale_cookie: r.u64("stale_cookie", 24),
+                op_errors: r.u64("op_errors", 32),
+                add_errors: r.u64("add_errors", 40),
+                clients: r.u32("clients", 48),
+                wakeups: r.u64("wakeups", 52),
+                depth_max: r.u32("depth_max", 60),
+            });
+            true
+        }
         EVT_ELLA_RELAY_OFFLOAD_STATS if r.typed() || size >= 32 => {
             let tail = r.typed() || size >= 48;
             prof.offload_samples.push(EllaOffloadSample {
@@ -1917,6 +1934,21 @@ mod tests {
         );
         assert_eq!((c.enqueued, c.dropped), (5, 6));
         assert_eq!(c.drops, [7, 8, 9, 10, 11, 12, 13]);
+
+        b = [1u32, 4096].iter().flat_map(|v| v.to_le_bytes()).collect();
+        b.extend((3..=7u64).flat_map(|v| v.to_le_bytes()));
+        b.extend_from_slice(&8u32.to_le_bytes());
+        b.extend_from_slice(&9u64.to_le_bytes());
+        b.extend_from_slice(&10u32.to_le_bytes());
+        assert_eq!(b.len(), 64);
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_CLIENT_RX_STATS, &b));
+        let x = &prof.client_rx_stats[0];
+        assert_eq!(
+            (x.instance_id, x.slots, x.delivered, x.lost),
+            (1, 4096, 3, 4)
+        );
+        assert_eq!((x.stale_cookie, x.op_errors, x.add_errors), (5, 6, 7));
+        assert_eq!((x.clients, x.wakeups, x.depth_max), (8, 9, 10));
     }
 
     #[test]

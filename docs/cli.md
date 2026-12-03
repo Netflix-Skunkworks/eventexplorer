@@ -1102,7 +1102,8 @@ optionally for one channel id: each ring's create, grow (old -> new ring
 and slots, reason, depth, rate, replaced chain, consumers), grow and
 create failures, retire and free, the zone it landed in and who fills
 it, and each kernel route repoint. `ellastats` prints the matching
-`RING_STATS` and `CONTROL_STATS` tables.
+`RING_STATS` and `CONTROL_STATS` tables, and `CLIENT_RX_STATS` when
+client rx offload is on.
 
 ## `nginx`
 

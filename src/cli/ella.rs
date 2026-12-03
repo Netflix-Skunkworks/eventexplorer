@@ -460,6 +460,7 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
         && prof.offload_samples.is_empty()
         && prof.ring_stats.is_empty()
         && prof.control_stats.is_empty()
+        && prof.client_rx_stats.is_empty()
     {
         println!(
             "No CHANNEL_COUNT / CHANNEL_COUNT_TOTAL / CHANNEL_SAMPLE / CHANNEL_TOTALS samples in this capture."
@@ -701,6 +702,7 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
     }
     print_ring_stats(prof, capture_start);
     print_control_stats(prof, capture_start);
+    print_client_rx_stats(prof, capture_start);
 }
 
 fn print_ring_stats(prof: &EllaProfile, capture_start: u64) {
@@ -817,6 +819,50 @@ fn print_control_stats(prof: &EllaProfile, capture_start: u64) {
             d[4],
             d[5],
             d[6]
+        );
+    }
+}
+
+fn print_client_rx_stats(prof: &EllaProfile, capture_start: u64) {
+    if prof.client_rx_stats.is_empty() {
+        return;
+    }
+    println!();
+    println!(
+        "=== CLIENT_RX_STATS ({} samples) ===",
+        prof.client_rx_stats.len()
+    );
+    println!(
+        "{:>10} {:<8} {:>8} {:>6} {:>12} {:>9} {:>8} {:>7} {:>7} {:>8} {:>10} {:>9}",
+        "t(s)",
+        "node",
+        "instance",
+        "slots",
+        "delivered",
+        "lost",
+        "stale",
+        "op_err",
+        "add_err",
+        "clients",
+        "wakeups",
+        "depth_max"
+    );
+    for s in &prof.client_rx_stats {
+        let t = s.ts.saturating_sub(capture_start) as f64 / 1_000_000.0;
+        println!(
+            "{:>10.3} {:<8} {:>8} {:>6} {:>12} {:>9} {:>8} {:>7} {:>7} {:>8} {:>10} {:>9}",
+            t,
+            prof.node_cli_prefix(s.provider_id),
+            s.instance_id,
+            s.slots,
+            s.delivered,
+            s.lost,
+            s.stale_cookie,
+            s.op_errors,
+            s.add_errors,
+            s.clients,
+            s.wakeups,
+            s.depth_max
         );
     }
 }

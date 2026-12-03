@@ -1027,6 +1027,25 @@ pub struct EllaControlStats {
     pub drops: [u64; 7],
 }
 
+/// One `CLIENT_RX_STATS` sample (id 161): one relay worker's client-facing
+/// PF_RXRING receive. `clients` is a level and `depth_max` is since the
+/// previous sample; the rest are totals since it opened.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EllaClientRxStats {
+    pub ts: u64,
+    pub provider_id: u16,
+    pub instance_id: u32,
+    pub slots: u32,
+    pub delivered: u64,
+    pub lost: u64,
+    pub stale_cookie: u64,
+    pub op_errors: u64,
+    pub add_errors: u64,
+    pub clients: u32,
+    pub wakeups: u64,
+    pub depth_max: u32,
+}
+
 /// One `CHANNEL_TOTALS` (id 157) as logged: `CHANNEL_SAMPLE` with the
 /// counters as totals since the channel was created on that instance.
 /// Some builds append `inproc_attached` (a level) and the
@@ -1105,6 +1124,7 @@ pub struct EllaProfile {
     pub offload_samples: Vec<EllaOffloadSample>,
     pub ring_stats: Vec<EllaRingStats>,
     pub control_stats: Vec<EllaControlStats>,
+    pub client_rx_stats: Vec<EllaClientRxStats>,
     pub traffic_samples: Vec<EllaTrafficSample>,
     pub channel_totals: Vec<EllaChannelTotals>,
     pub frame_totals: Vec<EllaFrameTotals>,
@@ -1169,6 +1189,7 @@ impl EllaProfile {
             && self.offload_samples.is_empty()
             && self.ring_stats.is_empty()
             && self.control_stats.is_empty()
+            && self.client_rx_stats.is_empty()
             && self.traffic_samples.is_empty()
             && self.channel_totals.is_empty()
             && self.frame_totals.is_empty()

@@ -1313,6 +1313,7 @@ pub fn ella_relay_has_hardcoded_decoder(event_id: u32) -> bool {
             | EVT_ELLA_RELAY_CONTROL_DROP
             | EVT_ELLA_RELAY_RING_STATS
             | EVT_ELLA_RELAY_CONTROL_STATS
+            | EVT_ELLA_RELAY_CLIENT_RX_STATS
             | EVT_ELLA_RELAY_RING_STATE
             | EVT_ELLA_RELAY_RING_REPOINT
     )
@@ -2120,6 +2121,21 @@ pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("drop_keepalive", 64, 8),
             ExpectedField::new("drop_response", 72, 8),
             ExpectedField::new("drop_other", 80, 8),
+        ],
+    },
+    ExpectedEvent {
+        event_id: EVT_ELLA_RELAY_CLIENT_RX_STATS,
+        fields: &[
+            ExpectedField::new("instance_id", 0, 4),
+            ExpectedField::new("slots", 4, 4),
+            ExpectedField::new("delivered", 8, 8),
+            ExpectedField::new("lost", 16, 8),
+            ExpectedField::new("stale_cookie", 24, 8),
+            ExpectedField::new("op_errors", 32, 8),
+            ExpectedField::new("add_errors", 40, 8),
+            ExpectedField::new("clients", 48, 4),
+            ExpectedField::new("wakeups", 52, 8),
+            ExpectedField::new("depth_max", 60, 4),
         ],
     },
     // zone, zone_wanted, fill and ring_index appended (corp/ella#643).
