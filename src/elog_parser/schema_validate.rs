@@ -2056,7 +2056,7 @@ pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("dropped", 13, 8),
         ],
     },
-    // zone and repoint counters appended (corp/ella#643).
+    // zone and repoint counters appended by the ring-zone layout.
     ExpectedEvent {
         event_id: EVT_ELLA_RELAY_RING_STATS,
         fields: &[
@@ -2138,7 +2138,7 @@ pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("depth_max", 60, 4),
         ],
     },
-    // zone, zone_wanted, fill and ring_index appended (corp/ella#643).
+    // zone, zone_wanted, fill and ring_index appended by the ring-zone layout.
     ExpectedEvent {
         event_id: EVT_ELLA_RELAY_RING_STATE,
         fields: &[

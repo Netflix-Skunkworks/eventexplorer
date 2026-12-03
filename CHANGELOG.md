@@ -9,7 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - Decode ELLA `CLIENT_RX_STATS` (161), one relay worker's client-facing
-  PF_RXRING receive (corp/ella#645); `elog_cli ellastats` prints a
+  PF_RXRING receive; `elog_cli ellastats` prints a
   `CLIENT_RX_STATS` table.
 
 - Decode ELLA ring lifecycle and control-queue events: `RING_REGISTRY`

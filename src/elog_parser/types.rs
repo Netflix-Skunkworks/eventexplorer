@@ -693,7 +693,7 @@ pub enum EllaPayload {
         workers: u32,
     },
     /// One in-process ring transition. `zone`, `zone_wanted`, `fill` and
-    /// `ring_index` are 0 on builds before corp/ella#643.
+    /// `ring_index` are 0 on builds before the ring-zone layout.
     RingState {
         phase: u8,
         reason: u8,
@@ -980,7 +980,7 @@ pub struct EllaOffloadSample {
 /// One `RING_STATS` sample (id 159): the in-process ring registry. The
 /// first four fields and `rings_wired` / `rings_lazy` are levels; the rest
 /// are totals since process start. The zone and repoint fields are 0 on
-/// builds before corp/ella#643.
+/// builds before the ring-zone layout.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EllaRingStats {
     pub ts: u64,
