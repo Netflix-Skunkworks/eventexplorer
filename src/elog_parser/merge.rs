@@ -475,6 +475,7 @@ fn merge_ella(dst: &mut EllaProfile, mut src: EllaProfile) {
         ring_stats,
         control_stats,
         client_rx_stats,
+        pacer_stats,
         traffic_samples,
         channel_totals,
         frame_totals,
@@ -501,6 +502,7 @@ fn merge_ella(dst: &mut EllaProfile, mut src: EllaProfile) {
     append_by_ts(&mut dst.ring_stats, ring_stats, |s| s.ts);
     append_by_ts(&mut dst.control_stats, control_stats, |s| s.ts);
     append_by_ts(&mut dst.client_rx_stats, client_rx_stats, |s| s.ts);
+    append_by_ts(&mut dst.pacer_stats, pacer_stats, |s| s.ts);
     append_by_ts(&mut dst.traffic_samples, traffic_samples, |s| s.ts);
     append_by_ts(&mut dst.channel_totals, channel_totals, |s| s.ts);
     append_by_ts(&mut dst.frame_totals, frame_totals, |s| s.ts);

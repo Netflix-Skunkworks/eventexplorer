@@ -868,6 +868,34 @@ pub fn ingest_ella_relay(
             });
             true
         }
+        EVT_ELLA_RELAY_PACER_STATS if r.typed() || size >= 144 => {
+            prof.pacer_stats.push(EllaPacerStats {
+                ts,
+                provider_id,
+                packets_scheduled: r.u64("packets_scheduled", 0),
+                packets_sent: r.u64("packets_sent", 8),
+                packets_late: r.u64("packets_late", 16),
+                lateness_us: r.u64("lateness_us", 24),
+                packets_early: r.u64("packets_early", 32),
+                earliness_us: r.u64("earliness_us", 40),
+                wakeups: r.u64("wakeups", 48),
+                late_wakeups: r.u64("late_wakeups", 56),
+                wakeup_lateness_us: r.u64("wakeup_lateness_us", 64),
+                late_slots: r.u64("late_slots", 72),
+                slots_over_1ms: r.u64("slots_over_1ms", 80),
+                slot_processing_us: r.u64("slot_processing_us", 88),
+                overflows: r.u64("overflows", 96),
+                catchup_races: r.u64("catchup_races", 104),
+                catchup_drained: r.u64("catchup_drained", 112),
+                active_queues: r.u32("active_queues", 120),
+                max_lateness_us: r.u32("max_lateness_us", 124),
+                max_earliness_us: r.u32("max_earliness_us", 128),
+                max_wakeup_lateness_us: r.u32("max_wakeup_lateness_us", 132),
+                max_slot_processing_us: r.u32("max_slot_processing_us", 136),
+                max_packets_per_slot: r.u32("max_packets_per_slot", 140),
+            });
+            true
+        }
         EVT_ELLA_RELAY_OFFLOAD_STATS if r.typed() || size >= 32 => {
             let tail = r.typed() || size >= 48;
             prof.offload_samples.push(EllaOffloadSample {
@@ -1000,6 +1028,33 @@ pub fn ingest_ella_relay(
                     oldest_segment: r.u32("oldest_segment", 30),
                     newest_object_id: r.u32("newest_object_id", 34),
                     newest_segment: r.u32("newest_segment", 38),
+                },
+            );
+            true
+        }
+        EVT_ELLA_RELAY_SEGMENT_FETCH if r.typed() || size >= 43 => {
+            push_event(
+                prof,
+                ts,
+                cpu,
+                tid,
+                provider_id,
+                session_id,
+                event_id,
+                EllaPayload::SegmentFetch {
+                    action: r.u8("action", 0),
+                    instance_id: r.u32("instance_id", 1),
+                    stream_id: r.u32("stream_id", 5),
+                    segment: r.u32("segment", 9),
+                    http_code: r.u16("http_code", 13),
+                    curl_error: r.u16("curl_error", 15),
+                    fetch_errors: r.u16("fetch_errors", 17),
+                    request_ast_us: r.i32("request_ast_us", 19),
+                    start_lag_us: r.i32("start_lag_us", 23),
+                    ttfb_us: r.u32("ttfb_us", 27),
+                    total_us: r.u32("total_us", 31),
+                    bytes: r.u32("bytes", 35),
+                    margin_us: r.i32("margin_us", 39),
                 },
             );
             true
@@ -1949,6 +2004,19 @@ mod tests {
         );
         assert_eq!((x.stale_cookie, x.op_errors, x.add_errors), (5, 6, 7));
         assert_eq!((x.clients, x.wakeups, x.depth_max), (8, 9, 10));
+
+        b = (1..=15u64).flat_map(|v| v.to_le_bytes()).collect();
+        b.extend((16..=21u32).flat_map(|v| v.to_le_bytes()));
+        assert_eq!(b.len(), 144);
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_PACER_STATS, &b));
+        let p = &prof.pacer_stats[0];
+        assert_eq!(
+            (p.packets_scheduled, p.packets_sent, p.packets_late),
+            (1, 2, 3)
+        );
+        assert_eq!((p.wakeups, p.overflows, p.catchup_drained), (7, 13, 15));
+        assert_eq!((p.active_queues, p.max_lateness_us), (16, 17));
+        assert_eq!((p.max_slot_processing_us, p.max_packets_per_slot), (20, 21));
     }
 
     #[test]
@@ -2010,6 +2078,40 @@ mod tests {
                 miss_mask: 0x1,
                 oldest_object_id: 95,
                 newest_segment: 98,
+                ..
+            }
+        ));
+
+        let mut b = vec![2u8];
+        for v in [1u32, 12, 923] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [504u16, 28, 3] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&(-5i32).to_le_bytes());
+        b.extend_from_slice(&622i32.to_le_bytes());
+        for v in [900u32, 1500, 2502] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&(-7i32).to_le_bytes());
+        assert_eq!(b.len(), 43);
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_SEGMENT_FETCH, &b));
+        assert!(matches!(
+            prof.events[2].payload,
+            EllaPayload::SegmentFetch {
+                action: 2,
+                stream_id: 12,
+                segment: 923,
+                http_code: 504,
+                curl_error: 28,
+                fetch_errors: 3,
+                request_ast_us: -5,
+                start_lag_us: 622,
+                ttfb_us: 900,
+                total_us: 1500,
+                bytes: 2502,
+                margin_us: -7,
                 ..
             }
         ));

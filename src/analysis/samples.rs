@@ -4150,6 +4150,7 @@ fn payload_instance_id(p: &EllaPayload) -> Option<u32> {
         | EllaPayload::FrameRelay { instance_id, .. }
         | EllaPayload::HistoryPrefetch { instance_id, .. }
         | EllaPayload::HistorySend { instance_id, .. }
+        | EllaPayload::SegmentFetch { instance_id, .. }
         | EllaPayload::RingState { instance_id, .. }
         | EllaPayload::RingRepoint { instance_id, .. }
         | EllaPayload::ControlDrop { instance_id, .. }
@@ -4380,6 +4381,22 @@ fn channel_event_detail(p: &EllaPayload) -> String {
         } => {
             format!(
                 "object {object_id}  H {history_count}  sent 0x{sent_mask:x}  miss 0x{miss_mask:x}"
+            )
+        }
+        EllaPayload::SegmentFetch {
+            action,
+            stream_id,
+            segment,
+            http_code,
+            curl_error,
+            total_us,
+            bytes,
+            margin_us,
+            ..
+        } => {
+            format!(
+                "{}  stream {stream_id}  segment {segment}  http {http_code}  curl {curl_error}  {bytes} B  {total_us} us  margin {margin_us} us",
+                ella_fetch_action_name(*action)
             )
         }
         EllaPayload::RelayError {
@@ -7891,6 +7908,7 @@ mod tests {
             EllaPayload::FrameRelay { .. } => EVT_ELLA_RELAY_FRAME_RELAY,
             EllaPayload::HistoryPrefetch { .. } => EVT_ELLA_RELAY_HISTORY_PREFETCH,
             EllaPayload::HistorySend { .. } => EVT_ELLA_RELAY_HISTORY_SEND,
+            EllaPayload::SegmentFetch { .. } => EVT_ELLA_RELAY_SEGMENT_FETCH,
             EllaPayload::RelayError { .. } => EVT_ELLA_RELAY_NODE_ERROR,
         }
     }

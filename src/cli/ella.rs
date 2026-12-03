@@ -14,6 +14,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use std::collections::BTreeMap;
 
 /// One RING_STATE / RING_REPOINT as `ellarings` and `ellaevents` print it.
 fn ring_detail(p: &EllaPayload) -> Option<String> {
@@ -281,6 +282,24 @@ fn payload_detail(p: &EllaPayload) -> String {
             "instance={instance_id} stream={stream_id} group={encode_group_id} object={object_id} H={history_count} late_prefetch={} sent=0x{sent_mask:x} miss=0x{miss_mask:x} oldest={oldest_object_id}/{oldest_segment} newest={newest_object_id}/{newest_segment}",
             *late_prefetch as u8
         ),
+        EllaPayload::SegmentFetch {
+            action,
+            instance_id,
+            stream_id,
+            segment,
+            http_code,
+            curl_error,
+            fetch_errors,
+            request_ast_us,
+            start_lag_us,
+            ttfb_us,
+            total_us,
+            bytes,
+            margin_us,
+        } => format!(
+            "{} instance={instance_id} stream={stream_id} segment={segment} http={http_code} curl={curl_error} errors={fetch_errors} request_ast_us={request_ast_us} start_lag_us={start_lag_us} ttfb_us={ttfb_us} total_us={total_us} bytes={bytes} margin_us={margin_us}",
+            ella_fetch_action_name(*action)
+        ),
         EllaPayload::FrameSent {
             instance_id,
             object_id,
@@ -461,6 +480,7 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
         && prof.ring_stats.is_empty()
         && prof.control_stats.is_empty()
         && prof.client_rx_stats.is_empty()
+        && prof.pacer_stats.is_empty()
     {
         println!(
             "No CHANNEL_COUNT / CHANNEL_COUNT_TOTAL / CHANNEL_SAMPLE / CHANNEL_TOTALS samples in this capture."
@@ -703,6 +723,7 @@ pub fn cmd_ella_stats(prof: &EllaProfile, capture_start: u64) {
     print_ring_stats(prof, capture_start);
     print_control_stats(prof, capture_start);
     print_client_rx_stats(prof, capture_start);
+    print_pacer_stats(prof, capture_start);
 }
 
 fn print_ring_stats(prof: &EllaProfile, capture_start: u64) {
@@ -867,6 +888,68 @@ fn print_client_rx_stats(prof: &EllaProfile, capture_start: u64) {
     }
 }
 
+fn print_pacer_stats(prof: &EllaProfile, capture_start: u64) {
+    if prof.pacer_stats.is_empty() {
+        return;
+    }
+    println!();
+    println!("=== PACER_STATS ({} samples) ===", prof.pacer_stats.len());
+    println!(
+        "{:>10} {:<8} {:>12} {:>12} {:>10} {:>9} {:>10} {:>10} {:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>6} {:>9} {:>9} {:>9} {:>9} {:>7}",
+        "t(s)",
+        "node",
+        "scheduled",
+        "sent",
+        "late",
+        "late_avg",
+        "early",
+        "wakeups",
+        "late_wk",
+        "l_slots",
+        "slot>1ms",
+        "overflow",
+        "c_race",
+        "c_drain",
+        "queues",
+        "max_late",
+        "max_early",
+        "max_wk",
+        "max_slot",
+        "max_pps"
+    );
+    for s in &prof.pacer_stats {
+        let t = s.ts.saturating_sub(capture_start) as f64 / 1_000_000.0;
+        let late_avg = if s.packets_late > 0 {
+            s.lateness_us as f64 / s.packets_late as f64
+        } else {
+            0.0
+        };
+        println!(
+            "{:>10.3} {:<8} {:>12} {:>12} {:>10} {:>9.1} {:>10} {:>10} {:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>6} {:>9} {:>9} {:>9} {:>9} {:>7}",
+            t,
+            prof.node_cli_prefix(s.provider_id),
+            s.packets_scheduled,
+            s.packets_sent,
+            s.packets_late,
+            late_avg,
+            s.packets_early,
+            s.wakeups,
+            s.late_wakeups,
+            s.late_slots,
+            s.slots_over_1ms,
+            s.overflows,
+            s.catchup_races,
+            s.catchup_drained,
+            s.active_queues,
+            s.max_lateness_us,
+            s.max_earliness_us,
+            s.max_wakeup_lateness_us,
+            s.max_slot_processing_us,
+            s.max_packets_per_slot
+        );
+    }
+}
+
 /// Dump ELLA lifecycle/subscriber/object events, optionally filtered to one session.
 pub fn cmd_ella_events(prof: &EllaProfile, capture_start: u64, session: Option<u64>) {
     if prof.events.is_empty() {
@@ -894,5 +977,98 @@ pub fn cmd_ella_events(prof: &EllaProfile, capture_start: u64, session: Option<u
     }
     if n == 0 {
         println!("No matching ELLA events.");
+    }
+    print_segment_fetch_summary(prof, session);
+}
+
+#[derive(Default)]
+struct SegmentFetchStream {
+    actions: [u64; 6],
+    http_errors: u64,
+    curl_errors: BTreeMap<u16, u64>,
+    total_us: Vec<f64>,
+}
+
+/// Per (node, stream) `SEGMENT_FETCH` counts and `total_us` percentiles.
+fn print_segment_fetch_summary(prof: &EllaProfile, session: Option<u64>) {
+    let mut streams: BTreeMap<(u16, u32), SegmentFetchStream> = BTreeMap::new();
+    for e in &prof.events {
+        if session.is_some_and(|sid| ella_wire_session(e.session_id) != sid) {
+            continue;
+        }
+        let EllaPayload::SegmentFetch {
+            action,
+            stream_id,
+            http_code,
+            curl_error,
+            total_us,
+            ..
+        } = e.payload
+        else {
+            continue;
+        };
+        let s = streams.entry((e.provider_id, stream_id)).or_default();
+        s.actions[(action as usize).min(5)] += 1;
+        if !(200..300).contains(&http_code) {
+            s.http_errors += 1;
+        }
+        if curl_error != 0 {
+            *s.curl_errors.entry(curl_error).or_default() += 1;
+        }
+        s.total_us.push(total_us as f64);
+    }
+    if streams.is_empty() {
+        return;
+    }
+    let fetches: usize = streams.values().map(|s| s.total_us.len()).sum();
+    println!();
+    println!("=== SEGMENT_FETCH by stream ({fetches} fetches) ===");
+    println!(
+        "{:<15} {:>8} {:>8} {:>7} {:>6} {:>6} {:>6} {:>6} {:>7} {:>8} {:>10} {:>10} {:>10} {:>10}  curl_errors",
+        "node",
+        "stream",
+        "fetches",
+        "send",
+        "retry",
+        "skip",
+        "end",
+        "aband",
+        "s_fail",
+        "http_err",
+        "p50_us",
+        "p90_us",
+        "p99_us",
+        "max_us"
+    );
+    for ((provider_id, stream_id), mut s) in streams {
+        s.total_us.sort_by(f64::total_cmp);
+        let curl = if s.curl_errors.is_empty() {
+            "-".to_string()
+        } else {
+            s.curl_errors
+                .iter()
+                .map(|(code, n)| format!("{code}x{n}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let a = &s.actions;
+        println!(
+            "{:<15} {:>8} {:>8} {:>7} {:>6} {:>6} {:>6} {:>6} {:>7} {:>8} {:>10.0} {:>10.0} {:>10.0} {:>10.0}  {}",
+            prof.node_cli_prefix(provider_id),
+            stream_id,
+            s.total_us.len(),
+            a[0],
+            a[1],
+            a[2],
+            a[3],
+            a[4],
+            a[5],
+            s.http_errors,
+            percentile(&s.total_us, 50.0),
+            percentile(&s.total_us, 90.0),
+            percentile(&s.total_us, 99.0),
+            s.total_us.last().copied().unwrap_or(0.0),
+            curl
+        );
     }
 }

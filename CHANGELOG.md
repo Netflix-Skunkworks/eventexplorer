@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Decode ELLA `SEGMENT_FETCH` (350), one origin live segment fetch;
+  `elog_cli ellaevents` prints each one and a per-stream summary
+  (actions, HTTP and CURL errors, `total_us` percentiles). Decode
+  `PACER_STATS` (165), the origin pacer; `ellastats` prints a
+  `PACER_STATS` table.
+
 ## [1.6.4] - 2026-12-03
 
 ### Added

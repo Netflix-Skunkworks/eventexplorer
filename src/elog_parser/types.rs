@@ -854,6 +854,22 @@ pub enum EllaPayload {
         newest_object_id: u32,
         newest_segment: u32,
     },
+    /// One completed origin live segment fetch (`OBJECT` keyword).
+    SegmentFetch {
+        action: u8,
+        instance_id: u32,
+        stream_id: u32,
+        segment: u32,
+        http_code: u16,
+        curl_error: u16,
+        fetch_errors: u16,
+        request_ast_us: i32,
+        start_lag_us: i32,
+        ttfb_us: u32,
+        total_us: u32,
+        bytes: u32,
+        margin_us: i32,
+    },
     FrameSent {
         instance_id: u32,
         object_id: u32,
@@ -1046,6 +1062,36 @@ pub struct EllaClientRxStats {
     pub depth_max: u32,
 }
 
+/// One `PACER_STATS` sample (id 165): the origin pacer. Counters and sums
+/// are totals since start, `active_queues` is a level, and the `max_`
+/// fields are the worst since the previous sample.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EllaPacerStats {
+    pub ts: u64,
+    pub provider_id: u16,
+    pub packets_scheduled: u64,
+    pub packets_sent: u64,
+    pub packets_late: u64,
+    pub lateness_us: u64,
+    pub packets_early: u64,
+    pub earliness_us: u64,
+    pub wakeups: u64,
+    pub late_wakeups: u64,
+    pub wakeup_lateness_us: u64,
+    pub late_slots: u64,
+    pub slots_over_1ms: u64,
+    pub slot_processing_us: u64,
+    pub overflows: u64,
+    pub catchup_races: u64,
+    pub catchup_drained: u64,
+    pub active_queues: u32,
+    pub max_lateness_us: u32,
+    pub max_earliness_us: u32,
+    pub max_wakeup_lateness_us: u32,
+    pub max_slot_processing_us: u32,
+    pub max_packets_per_slot: u32,
+}
+
 /// One `CHANNEL_TOTALS` (id 157) as logged: `CHANNEL_SAMPLE` with the
 /// counters as totals since the channel was created on that instance.
 /// Some builds append `inproc_attached` (a level) and the
@@ -1125,6 +1171,7 @@ pub struct EllaProfile {
     pub ring_stats: Vec<EllaRingStats>,
     pub control_stats: Vec<EllaControlStats>,
     pub client_rx_stats: Vec<EllaClientRxStats>,
+    pub pacer_stats: Vec<EllaPacerStats>,
     pub traffic_samples: Vec<EllaTrafficSample>,
     pub channel_totals: Vec<EllaChannelTotals>,
     pub frame_totals: Vec<EllaFrameTotals>,
@@ -1190,6 +1237,7 @@ impl EllaProfile {
             && self.ring_stats.is_empty()
             && self.control_stats.is_empty()
             && self.client_rx_stats.is_empty()
+            && self.pacer_stats.is_empty()
             && self.traffic_samples.is_empty()
             && self.channel_totals.is_empty()
             && self.frame_totals.is_empty()

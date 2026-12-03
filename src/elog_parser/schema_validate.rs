@@ -1314,6 +1314,8 @@ pub fn ella_relay_has_hardcoded_decoder(event_id: u32) -> bool {
             | EVT_ELLA_RELAY_RING_STATS
             | EVT_ELLA_RELAY_CONTROL_STATS
             | EVT_ELLA_RELAY_CLIENT_RX_STATS
+            | EVT_ELLA_RELAY_PACER_STATS
+            | EVT_ELLA_RELAY_SEGMENT_FETCH
             | EVT_ELLA_RELAY_RING_STATE
             | EVT_ELLA_RELAY_RING_REPOINT
     )
@@ -2035,6 +2037,24 @@ pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
         ],
     },
     ExpectedEvent {
+        event_id: EVT_ELLA_RELAY_SEGMENT_FETCH,
+        fields: &[
+            ExpectedField::new("action", 0, 1),
+            ExpectedField::new("instance_id", 1, 4),
+            ExpectedField::new("stream_id", 5, 4),
+            ExpectedField::new("segment", 9, 4),
+            ExpectedField::new("http_code", 13, 2),
+            ExpectedField::new("curl_error", 15, 2),
+            ExpectedField::new("fetch_errors", 17, 2),
+            ExpectedField::new("request_ast_us", 19, 4),
+            ExpectedField::new("start_lag_us", 23, 4),
+            ExpectedField::new("ttfb_us", 27, 4),
+            ExpectedField::new("total_us", 31, 4),
+            ExpectedField::new("bytes", 35, 4),
+            ExpectedField::new("margin_us", 39, 4),
+        ],
+    },
+    ExpectedEvent {
         event_id: EVT_ELLA_RELAY_RING_REGISTRY,
         fields: &[
             ExpectedField::new("max_rings", 0, 4),
@@ -2136,6 +2156,32 @@ pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("clients", 48, 4),
             ExpectedField::new("wakeups", 52, 8),
             ExpectedField::new("depth_max", 60, 4),
+        ],
+    },
+    ExpectedEvent {
+        event_id: EVT_ELLA_RELAY_PACER_STATS,
+        fields: &[
+            ExpectedField::new("packets_scheduled", 0, 8),
+            ExpectedField::new("packets_sent", 8, 8),
+            ExpectedField::new("packets_late", 16, 8),
+            ExpectedField::new("lateness_us", 24, 8),
+            ExpectedField::new("packets_early", 32, 8),
+            ExpectedField::new("earliness_us", 40, 8),
+            ExpectedField::new("wakeups", 48, 8),
+            ExpectedField::new("late_wakeups", 56, 8),
+            ExpectedField::new("wakeup_lateness_us", 64, 8),
+            ExpectedField::new("late_slots", 72, 8),
+            ExpectedField::new("slots_over_1ms", 80, 8),
+            ExpectedField::new("slot_processing_us", 88, 8),
+            ExpectedField::new("overflows", 96, 8),
+            ExpectedField::new("catchup_races", 104, 8),
+            ExpectedField::new("catchup_drained", 112, 8),
+            ExpectedField::new("active_queues", 120, 4),
+            ExpectedField::new("max_lateness_us", 124, 4),
+            ExpectedField::new("max_earliness_us", 128, 4),
+            ExpectedField::new("max_wakeup_lateness_us", 132, 4),
+            ExpectedField::new("max_slot_processing_us", 136, 4),
+            ExpectedField::new("max_packets_per_slot", 140, 4),
         ],
     },
     // zone, zone_wanted, fill and ring_index appended by the ring-zone layout.

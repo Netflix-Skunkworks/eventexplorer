@@ -1084,6 +1084,8 @@ side, or channel and instance.
 `copies_dn` / `cbytes_dn` are the DATA copies sent to subscribers
 (packets × recipients) and their bytes; captures from before ELLA
 logged them show 0.
+An origin's `PACER_STATS` print as a table of pacer totals, with the
+worst lateness, wakeup and slot times since the previous sample.
 
 ## `ellaevents [session]`
 
@@ -1093,7 +1095,9 @@ for those. Pass `0` to see global-session events (`INSTANCE_ATTACH`,
 `NODE_INFO`, `NODE_ERROR`) from every `fanout_node` provider; each line
 is prefixed with the node. New `NODE_ERROR` records print their distinct
 CAT/JOIN failure code, message type, and binary-decoded peer address when
-those fields apply.
+those fields apply. When the capture has origin `SEGMENT_FETCH` events,
+a per-stream summary follows: fetches by action, non-2xx HTTP and CURL
+error counts, and `total_us` p50/p90/p99/max.
 
 ## `ellarings [channel]`
 
