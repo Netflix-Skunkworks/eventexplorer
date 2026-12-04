@@ -819,8 +819,12 @@ survive `retain_plot_events`.
    payload needs typed fields) extend `EventPayload` in
    [`src/elog_parser/types.rs`](../src/elog_parser/types.rs) with a new variant.
 2. [`src/elog_parser/payload.rs`](../src/elog_parser/payload.rs) — add a
-   match arm in `parse_payload` that bounds-checks the minimum payload size
-   and returns the new variant. Return `EventPayload::Other` on short payloads.
+   match arm in `parse_payload` guarded by `r.typed() || size >= N` that
+   reads every field through the `PayloadReader` by schema name
+   (`r.u32("name", off)`), and returns the new variant. Return
+   `EventPayload::Other` on short payloads. The offset and `N` are the
+   schema-less fallback only; see
+   [When a schema is present, it is the only layout](#when-a-schema-is-present-it-is-the-only-layout).
 3. [`src/elog_parser/names.rs`](../src/elog_parser/names.rs) — add the name
    string to `event_name` so CLI/GUI display and the `events` subcommand
    format correctly.
@@ -835,6 +839,29 @@ If you changed a hardcoded decoder's assumed field layout (added,
 removed, reordered, or resized a field it reads) for a provider that
 participates in schema verification (`tcp` / `if` / `hpts`), also update
 its `ExpectedEvent` entry — see the next recipe.
+
+### When a schema is present, it is the only layout
+
+Payload layouts change. Hardcoded offsets and sizes are allowed **only**
+as the fallback for schema-less data (v1 files, providers with no
+embedded blob), so old logs stay readable. When a capture embeds a
+provider's schema, decoding uses nothing but that schema:
+
+- Read every field through `PayloadReader` by name. Never index the
+  payload directly, and never read with `read_u32(payload, N)` outside
+  an untyped-only branch.
+- Decide whether an optional field is there with
+  `PayloadReader::present(name, legacy_min_len)`. With a schema it
+  answers `has(name)` alone, and never infers presence from payload
+  size.
+- Width, signedness, varlen counts, and varlen element types all come
+  from the schema field. `PTR` width is the blob's `word_size`. The one
+  fixed convention is `PayloadReader::port`: ports are always network
+  byte order, with or without an `NTOHS` annotation.
+- Give each decoder an `ExpectedEvent` table, so a missing or resized
+  field routes the event to generic decoding instead of reading as 0.
+  Use `ExpectedField::text` for strings: their length comes from the
+  schema.
 
 ### Update an `ExpectedField` table after changing a hardcoded decoder
 

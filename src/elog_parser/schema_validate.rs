@@ -38,11 +38,11 @@ pub struct ExpectedField {
     /// The schema's own field name (see module doc comment).
     pub name: &'static str,
     pub offset: u16,
-    /// Expected byte width, or `None` for a trailing variable-length
-    /// array field (`hwaddr` in `IF_ATTACH`, `addr` in `IF_ADDR`) —
-    /// its runtime size is data-dependent (driven by a preceding
-    /// length field), so only the starting offset is meaningful to
-    /// verify.
+    /// Expected byte width, or `None` when width isn't the decoder's
+    /// concern: a trailing variable-length array field (`hwaddr` in
+    /// `IF_ATTACH`, `addr` in `IF_ADDR`), whose runtime size is
+    /// data-dependent, or a text field the typed reader sizes from the
+    /// schema's own `char_len` (see [`ExpectedField::text`]).
     pub size: Option<u16>,
     /// The decoder reads this field by name and tolerates its absence
     /// (older or newer schemas), so a missing field is not drift.
@@ -64,6 +64,17 @@ impl ExpectedField {
             offset,
             size: Some(size),
             required: false,
+        }
+    }
+    /// A `CHAR_ARRAY` the decoder reads as a string. Typed ingest takes
+    /// its length from the schema, so a resized array is not drift —
+    /// only a missing one is.
+    const fn text(name: &'static str, offset: u16) -> Self {
+        ExpectedField {
+            name,
+            offset,
+            size: None,
+            required: true,
         }
     }
     const fn varlen(name: &'static str, offset: u16) -> Self {
@@ -1017,6 +1028,39 @@ pub static HPTS_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("rollover_max", 16, 4),
             ExpectedField::new("walks", 20, 4),
             ExpectedField::new("closed", 24, 4),
+        ],
+    },
+];
+
+/// `machine` (virtual provider `elog(1)` synthesises at capture start).
+pub fn machine_has_hardcoded_decoder(event_id: u32) -> bool {
+    matches!(event_id, EVT_MACHINE_INFO | EVT_MACHINE_METADATA_KV)
+}
+
+/// Field names `core.rs`'s `parse_machine_info` / `parse_machine_kv`
+/// read. Offsets are the packed schema-less fallback; integer widths
+/// are the decoder's storage types.
+pub static MACHINE_EXPECTED: &[ExpectedEvent] = &[
+    ExpectedEvent {
+        event_id: EVT_MACHINE_INFO,
+        fields: &[
+            ExpectedField::text("hostuuid", 0),
+            ExpectedField::text("hostname", 37),
+            ExpectedField::text("osrelease", 101),
+            ExpectedField::text("kernel_version", 133),
+            ExpectedField::text("firmware_version", 389),
+            ExpectedField::text("platform", 517),
+            ExpectedField::text("cpu_model", 581),
+            ExpectedField::new("ncpu", 709, 4),
+            ExpectedField::new("physmem", 713, 8),
+            ExpectedField::new("boottime_sec", 721, 8),
+        ],
+    },
+    ExpectedEvent {
+        event_id: EVT_MACHINE_METADATA_KV,
+        fields: &[
+            ExpectedField::text("key", 0),
+            ExpectedField::text("value", 64),
         ],
     },
 ];

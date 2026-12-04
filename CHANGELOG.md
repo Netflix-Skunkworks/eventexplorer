@@ -59,6 +59,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   load: 19 PDX parts of `ifsamples` went from an OOM kill at 13 GB to 1.6 GB. The File
   Info header omits counts for data the command didn't load.
 
+### Fixed
+
+- When a capture embeds a provider's schema, decoding now takes the
+  whole layout from it, with no hardcoded assumptions. Hardcoded
+  offsets remain only as the fallback for schema-less captures. Details:
+  - `machine` `MachineInfo` / `MetadataKV` are read by schema field
+    name (they used fixed packed offsets even with a schema) and are
+    validated. On drift they decode generically instead of misreading.
+  - Varlen arrays (CPU frames, histograms) step by the schema's element
+    type instead of assuming `uint64_t`.
+  - `PTR` fields are the blob's `word_size` wide.
+  - Optional fields (STARS `slot_gate_headroom_pct`, `if` `other_*`,
+    `KERNEL_INFO` `build_id`) are present only if the schema says so,
+    never inferred from payload size.
+
 ## [1.6.4] - 2026-12-03
 
 ### Added

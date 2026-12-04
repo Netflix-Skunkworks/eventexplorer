@@ -337,8 +337,10 @@ at the blob's offset. Each `(provider_id, event_id)` then routes one of
 three ways while parsing the event stream:
 
 1. **Verified** — names and sizes match (offsets may differ). Decode the
-   typed model using schema field offsets when a blob is present, or the
-   hardcoded natural-alignment path for schema-less v1 files.
+   typed model entirely from the schema when a blob is present: field
+   offsets, optional-field presence, byte order, varlen counts and
+   element widths. The hardcoded natural-alignment path is only for
+   schema-less v1 files.
 2. **Divergent** — a field the decoder reads is missing, renamed, or
    changed size. Decode generically from the schema instead
    (`ProviderSchema::format_payload`), and record a one-line reason in

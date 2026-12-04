@@ -91,11 +91,10 @@ fn apply_resolved_schema(
         ProviderKind::Hpts => HPTS_EXPECTED,
         ProviderKind::EllaRelay => ELLA_RELAY_EXPECTED,
         ProviderKind::Nginx => NGINX_EXPECTED,
-        ProviderKind::Symbols
-        | ProviderKind::Process
-        | ProviderKind::Machine
-        | ProviderKind::Mem
-        | ProviderKind::Other => &[],
+        ProviderKind::Machine => MACHINE_EXPECTED,
+        ProviderKind::Symbols | ProviderKind::Process | ProviderKind::Mem | ProviderKind::Other => {
+            &[]
+        }
     };
     let result = validate_hardcoded_decoders(schema, expected);
     provider.schema_divergent_events = result.divergent_reasons;
@@ -743,34 +742,6 @@ fn parse_elog_from(
         let payload_size = event_length - EVENT_HDR_SIZE;
         let schema = schema_by_provider_id.get(&provider_id);
 
-        if is_machine {
-            if payload_off + payload_size <= raw.len() {
-                let payload = &raw[payload_off..payload_off + payload_size];
-                match event_id {
-                    EVT_MACHINE_INFO if machine_info.is_none() => {
-                        machine_info = parse_machine_info(payload);
-                    }
-                    EVT_MACHINE_METADATA_KV => {
-                        if let Some((k, v)) = parse_machine_kv(payload) {
-                            let mi = machine_info.get_or_insert_with(MachineInfo::default);
-                            mi.metadata_kv.push((k, v));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            total_parsed += 1;
-            off += event_length;
-            if let Some(prog) = progress {
-                let p = 50 + ((off - events_start) as u64 * 750 / events_span as u64) as u32;
-                if p >= last_progress + 5 {
-                    prog.store_permille(p.min(800));
-                    last_progress = p;
-                }
-            }
-            continue;
-        }
-
         // Read by schema field name before the generic-schema routing
         // below, so mem never lands in generic_events.
         if is_mem {
@@ -820,10 +791,8 @@ fn parse_elog_from(
                 ProviderKind::Nginx => {
                     nginx_has_hardcoded_decoder(nginx_canonical_event_id(Some(schema), event_id))
                 }
-                ProviderKind::Symbols
-                | ProviderKind::Process
-                | ProviderKind::Machine
-                | ProviderKind::Mem => true,
+                ProviderKind::Machine => machine_has_hardcoded_decoder(event_id),
+                ProviderKind::Symbols | ProviderKind::Process | ProviderKind::Mem => true,
                 ProviderKind::Other => false,
             };
             // `IN`/`OUT` carry the per-session plot data, so a divergent
@@ -889,6 +858,36 @@ fn parse_elog_from(
         if kind == ProviderKind::Other {
             off += event_length;
             total_skipped += 1;
+            continue;
+        }
+        // After the schema routing above, so a `machine` event whose
+        // schema diverges from this decoder (or that only the schema
+        // knows) lands in generic_events instead of being misread.
+        if is_machine {
+            let r = PayloadReader::new(schema, event_id, raw, payload_off, payload_size);
+            match event_id {
+                EVT_MACHINE_INFO
+                    if machine_info.is_none() && (r.typed() || payload_size >= 729) =>
+                {
+                    machine_info = Some(parse_machine_info(&r));
+                }
+                EVT_MACHINE_METADATA_KV if r.typed() || payload_size >= 320 => {
+                    if let Some((k, v)) = parse_machine_kv(&r) {
+                        let mi = machine_info.get_or_insert_with(MachineInfo::default);
+                        mi.metadata_kv.push((k, v));
+                    }
+                }
+                _ => {}
+            }
+            total_parsed += 1;
+            off += event_length;
+            if let Some(prog) = progress {
+                let p = 50 + ((off - events_start) as u64 * 750 / events_span as u64) as u32;
+                if p >= last_progress + 5 {
+                    prog.store_permille(p.min(800));
+                    last_progress = p;
+                }
+            }
             continue;
         }
         // Split-schema info events whose wire layout differs from the
@@ -1082,7 +1081,7 @@ fn parse_elog_from(
             // in `cpu_eventlog_schema.src`.
             match eff_eid {
                 EVT_CPU_KERNEL_INFO if cr.typed() || payload_size >= 88 => {
-                    let has_build_id = cr.has("build_id") || payload_size >= 24 + 41 + 64;
+                    let has_build_id = cr.present("build_id", 24 + 41 + 64);
                     cpu_profile.kernel = Some(KernelInfo {
                         text_base: cr.u64("text_base", 0),
                         text_size: cr.u64("text_size", 8),
@@ -1291,7 +1290,7 @@ fn parse_elog_from(
             // rather than rejecting the whole event.
             let hr = PayloadReader::new(schema, event_id, raw, payload_off, payload_size);
             if event_id == EVT_HPTS_STARS_AGG_SAMPLE && (hr.typed() || payload_size >= 128) {
-                let headroom = if hr.has("slot_gate_headroom_pct") || payload_size >= 160 {
+                let headroom = if hr.present("slot_gate_headroom_pct", 160) {
                     hr.u64("slot_gate_headroom_pct", 152)
                 } else {
                     100
@@ -1563,15 +1562,14 @@ fn parse_elog_from(
                     // appended after udp_obytes: present (a direct,
                     // IP-dispatch-synchronous counter) on a schema new
                     // enough to carry them, else derived the old way.
-                    let (other_ibytes, other_obytes) =
-                        if ir.has("other_ibytes") || payload_size >= 72 {
-                            (ir.u64("other_ibytes", 56), ir.u64("other_obytes", 64))
-                        } else {
-                            (
-                                ibytes.saturating_sub(tcp_ibytes).saturating_sub(udp_ibytes),
-                                obytes.saturating_sub(tcp_obytes).saturating_sub(udp_obytes),
-                            )
-                        };
+                    let (other_ibytes, other_obytes) = if ir.present("other_ibytes", 72) {
+                        (ir.u64("other_ibytes", 56), ir.u64("other_obytes", 64))
+                    } else {
+                        (
+                            ibytes.saturating_sub(tcp_ibytes).saturating_sub(udp_ibytes),
+                            obytes.saturating_sub(tcp_obytes).saturating_sub(udp_obytes),
+                        )
+                    };
                     if let Some(orphan) = if_sample_pending.remove(&ifindex) {
                         // Previous tick's bytes half never got its packets
                         // half (dropped/truncated event) -- flush it
@@ -1625,19 +1623,18 @@ fn parse_elog_from(
                     let imcasts = ir.u64("imcasts", 88);
                     let omcasts = ir.u64("omcasts", 96);
                     let noproto = ir.u64("noproto", 104);
-                    let (other_ipackets, other_opackets) =
-                        if ir.has("other_ipackets") || payload_size >= 128 {
-                            (ir.u64("other_ipackets", 112), ir.u64("other_opackets", 120))
-                        } else {
-                            (
-                                ipackets
-                                    .saturating_sub(tcp_ipackets)
-                                    .saturating_sub(udp_ipackets),
-                                opackets
-                                    .saturating_sub(tcp_opackets)
-                                    .saturating_sub(udp_opackets),
-                            )
-                        };
+                    let (other_ipackets, other_opackets) = if ir.present("other_ipackets", 128) {
+                        (ir.u64("other_ipackets", 112), ir.u64("other_opackets", 120))
+                    } else {
+                        (
+                            ipackets
+                                .saturating_sub(tcp_ipackets)
+                                .saturating_sub(udp_ipackets),
+                            opackets
+                                .saturating_sub(tcp_opackets)
+                                .saturating_sub(udp_opackets),
+                        )
+                    };
                     if let Some(mut s) = if_sample_pending.remove(&ifindex) {
                         s.ipackets = ipackets;
                         s.opackets = opackets;
@@ -2149,31 +2146,30 @@ fn parse_elog_from(
     ))
 }
 
-fn parse_machine_info(payload: &[u8]) -> Option<MachineInfo> {
-    if payload.len() < 729 {
-        return None;
-    }
-    Some(MachineInfo {
-        hostuuid: read_cstr(payload, 0, 37),
-        hostname: read_cstr(payload, 37, 64),
-        osrelease: read_cstr(payload, 101, 32),
-        kernel_version: read_cstr(payload, 133, 256),
-        firmware_version: read_cstr(payload, 389, 128),
-        platform: read_cstr(payload, 517, 64),
-        cpu_model: read_cstr(payload, 581, 128),
-        ncpu: read_u32(payload, 709),
-        physmem: read_u64(payload, 713),
-        boottime_sec: read_u64(payload, 721) as i64,
+/// `machine.MachineInfo`. Read by schema field name when the capture
+/// embeds the `machine` schema; the offsets are only the schema-less
+/// fallback (the packed 729-byte struct older `elog(1)` builds wrote).
+fn parse_machine_info(r: &PayloadReader) -> MachineInfo {
+    MachineInfo {
+        hostuuid: r.cstr("hostuuid", 0, 37),
+        hostname: r.cstr("hostname", 37, 64),
+        osrelease: r.cstr("osrelease", 101, 32),
+        kernel_version: r.cstr("kernel_version", 133, 256),
+        firmware_version: r.cstr("firmware_version", 389, 128),
+        platform: r.cstr("platform", 517, 64),
+        cpu_model: r.cstr("cpu_model", 581, 128),
+        ncpu: r.u32("ncpu", 709),
+        physmem: r.u64("physmem", 713),
+        boottime_sec: r.i64("boottime_sec", 721),
         metadata_kv: Vec::new(),
-    })
+    }
 }
 
-fn parse_machine_kv(payload: &[u8]) -> Option<(String, String)> {
-    if payload.len() < 320 {
-        return None;
-    }
-    let key = read_cstr(payload, 0, 64);
-    let value = read_cstr(payload, 64, 256);
+/// `machine.MetadataKV`: schema field names when present, else the
+/// packed 320-byte (`key[64]`, `value[256]`) fallback.
+fn parse_machine_kv(r: &PayloadReader) -> Option<(String, String)> {
+    let key = r.cstr("key", 0, 64);
+    let value = r.cstr("value", 64, 256);
     if key.is_empty() {
         return None;
     }
@@ -2581,11 +2577,91 @@ mod tests {
         payload[713..721].copy_from_slice(&((64u64) << 30).to_le_bytes());
         payload[721..729].copy_from_slice(&1_700_000_000i64.to_le_bytes());
 
-        let mi = parse_machine_info(&payload).expect("parse");
+        let r = PayloadReader::new(None, EVT_MACHINE_INFO, &payload, 0, payload.len());
+        let mi = parse_machine_info(&r);
         assert_eq!(mi.hostuuid, "uuid-here");
         assert_eq!(mi.hostname, "c101.lab001.dev");
         assert_eq!(mi.firmware_version, "2026Q2.1");
         assert_eq!(mi.ncpu, 4);
+    }
+
+    /// With a schema, every `machine` field comes from it: here a
+    /// naturally aligned relayout with a wider hostname, which the
+    /// packed fallback offsets would misread entirely.
+    #[test]
+    fn parse_machine_info_reads_schema_offsets() {
+        use crate::elog_parser::schema::test_support::{build_blob, FieldSpec};
+        fn text(name: &'static str, offset: u16, len: u16) -> FieldSpec {
+            FieldSpec {
+                char_len: len,
+                ..FieldSpec::scalar(name, DECODE_TYPE_CHAR_ARRAY, offset)
+            }
+        }
+        // hostname grows 64 -> 256; integers land naturally aligned.
+        let layout: [(&'static str, u16, u16); 7] = [
+            ("hostuuid", 0, 37),
+            ("hostname", 37, 256),
+            ("osrelease", 293, 32),
+            ("kernel_version", 325, 256),
+            ("firmware_version", 581, 128),
+            ("platform", 709, 64),
+            ("cpu_model", 773, 128),
+        ];
+        let mut fields: Vec<FieldSpec> = layout.iter().map(|&(n, o, l)| text(n, o, l)).collect();
+        fields.push(FieldSpec::scalar("ncpu", DECODE_TYPE_U32, 904));
+        fields.push(FieldSpec::scalar("physmem", DECODE_TYPE_U64, 912));
+        fields.push(FieldSpec::scalar("boottime_sec", DECODE_TYPE_I64, 920));
+        let blob = build_blob(
+            "machine",
+            "MachineInfo",
+            fields,
+            EVT_MACHINE_INFO,
+            "MachineInfo",
+            "",
+        );
+        let schema = ProviderSchema::parse(&blob).expect("blob parses");
+        assert!(validate_hardcoded_decoders(&schema, MACHINE_EXPECTED)
+            .divergent
+            .is_empty());
+
+        let mut payload = vec![0u8; 928];
+        let long_host = "h".repeat(100);
+        payload[0..9].copy_from_slice(b"uuid-here");
+        payload[37..37 + long_host.len()].copy_from_slice(long_host.as_bytes());
+        payload[709..714].copy_from_slice(b"amd64");
+        payload[904..908].copy_from_slice(&96u32.to_le_bytes());
+        payload[912..920].copy_from_slice(&(512u64 << 30).to_le_bytes());
+        payload[920..928].copy_from_slice(&(-5i64).to_le_bytes());
+
+        let r = PayloadReader::new(Some(&schema), EVT_MACHINE_INFO, &payload, 0, payload.len());
+        let mi = parse_machine_info(&r);
+        assert_eq!(mi.hostuuid, "uuid-here");
+        assert_eq!(mi.hostname, long_host);
+        assert_eq!(mi.platform, "amd64");
+        assert_eq!(mi.ncpu, 96);
+        assert_eq!(mi.physmem, 512 << 30);
+        assert_eq!(mi.boottime_sec, -5);
+    }
+
+    /// A `machine` schema missing a field the decoder reads is drift:
+    /// the event must route to generic decoding, not read as empty.
+    #[test]
+    fn machine_schema_missing_field_is_divergent() {
+        use crate::elog_parser::schema::test_support::{build_blob, FieldSpec};
+        let blob = build_blob(
+            "machine",
+            "MetadataKV",
+            vec![FieldSpec {
+                char_len: 64,
+                ..FieldSpec::scalar("key", DECODE_TYPE_CHAR_ARRAY, 0)
+            }],
+            EVT_MACHINE_METADATA_KV,
+            "MetadataKV",
+            "",
+        );
+        let schema = ProviderSchema::parse(&blob).expect("blob parses");
+        let result = validate_hardcoded_decoders(&schema, MACHINE_EXPECTED);
+        assert!(result.divergent.contains(&EVT_MACHINE_METADATA_KV));
     }
 
     const S: u64 = 1_000_000;

@@ -60,6 +60,11 @@ pub struct DecodeField {
     pub flags: u8,
     pub varlen_count_index: u16,
     pub varlen_max: u16,
+    /// Byte width of a `DECODE_TYPE_PTR` field: the blob's `word_size`
+    /// (4 or 8), or 0 — unreadable — when the blob declares any other
+    /// word size. Copied onto each field at parse time so
+    /// [`field_byte_size`] needs no schema back-reference.
+    pub ptr_size: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +216,12 @@ impl ProviderSchema {
             return None;
         }
 
+        let ptr_size = if matches!(word_size, 4 | 8) {
+            word_size
+        } else {
+            0
+        };
+
         let name = r.str();
         let nkeywords = r.u16();
         let nenums = r.u16();
@@ -253,6 +264,7 @@ impl ProviderSchema {
                     flags: r.u8(),
                     varlen_count_index: r.u16(),
                     varlen_max: r.u16(),
+                    ptr_size,
                 });
             }
             structs.push(DecodeStruct {
@@ -462,9 +474,12 @@ impl ProviderSchema {
         Some(Ipv6Addr::from(o))
     }
 
-    /// Trailing `uint64_t[]` (histograms, CPU frames). Uses the named
+    /// Trailing integer array (histograms, CPU frames), each element
+    /// widened to `u64` (sign-extended for signed types). Uses the named
     /// varlen field when present; otherwise the struct's first varlen
-    /// field. `max_n` caps the count (schema `varlen_max` also applies).
+    /// field. Element width and signedness come from the field's schema
+    /// type, not an assumed `uint64_t`. `max_n` caps the count (schema
+    /// `varlen_max` also applies).
     pub fn read_varlen_u64s(
         &self,
         event_id: u32,
@@ -478,15 +493,18 @@ impl ProviderSchema {
         else {
             return Vec::new();
         };
+        let elem = field_byte_size(f) as usize;
+        if elem == 0 || elem > 8 {
+            return Vec::new();
+        }
         let n = self.varlen_count(event_id, f, payload).min(max_n);
         let off = f.offset as usize;
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
-            let at = off + i * 8;
-            if at + 8 > payload.len() {
-                break;
+            match load_uint_at(f, payload, off + i * elem) {
+                Some(v) => out.push(v),
+                None => break,
             }
-            out.push(u64::from_le_bytes(payload[at..at + 8].try_into().unwrap()));
         }
         out
     }
@@ -890,6 +908,19 @@ impl<'a> PayloadReader<'a> {
         self.field(name).is_some()
     }
 
+    /// Whether the payload carries field `name`. With a schema that is
+    /// the schema's answer alone — never inferred from payload size, so
+    /// a relayout can't make an absent field look present. Without one,
+    /// a legacy payload carries it when it is at least
+    /// `legacy_min_len` bytes long.
+    pub fn present(&self, name: &str, legacy_min_len: usize) -> bool {
+        if self.typed() {
+            self.has(name)
+        } else {
+            self.payload.len() >= legacy_min_len
+        }
+    }
+
     /// Byte width the schema gives field `name`.
     pub fn field_size(&self, name: &str) -> Option<u16> {
         self.field(name).map(field_byte_size)
@@ -1155,7 +1186,8 @@ pub fn field_byte_size(f: &DecodeField) -> u16 {
         DECODE_TYPE_U8 | DECODE_TYPE_I8 => 1,
         DECODE_TYPE_U16 | DECODE_TYPE_I16 => 2,
         DECODE_TYPE_U32 | DECODE_TYPE_I32 | DECODE_TYPE_IN_ADDR => 4,
-        DECODE_TYPE_U64 | DECODE_TYPE_I64 | DECODE_TYPE_PTR => 8,
+        DECODE_TYPE_U64 | DECODE_TYPE_I64 => 8,
+        DECODE_TYPE_PTR => f.ptr_size as u16,
         DECODE_TYPE_IN6_ADDR => 16,
         DECODE_TYPE_CHAR_ARRAY => f.char_len,
         _ => 0,
@@ -1183,13 +1215,18 @@ fn field_u64(f: &DecodeField, payload: &[u8]) -> Option<u64> {
 }
 
 fn load_uint(f: &DecodeField, payload: &[u8]) -> Option<u64> {
+    load_uint_at(f, payload, f.offset as usize)
+}
+
+/// [`load_uint`] for one element of `f`'s type at byte `off` — used to
+/// step through a varlen array, whose elements follow `f.offset`.
+fn load_uint_at(f: &DecodeField, payload: &[u8], off: usize) -> Option<u64> {
     let sz = field_byte_size(f);
     if sz == 0 || sz > 8 {
         return None;
     }
-    let off = f.offset as usize;
     let sz = sz as usize;
-    if off + sz > payload.len() {
+    if off.checked_add(sz).is_none_or(|end| end > payload.len()) {
         return None;
     }
     let mut v: u64 = 0;
@@ -1649,6 +1686,112 @@ mod tests {
         assert_eq!(schema.read_field_u64(1, "v", &payload), None);
         let r = PayloadReader::new(Some(&schema), 1, &payload, 0, payload.len());
         assert_eq!(r.u64("v", 0), 0);
+    }
+
+    /// A varlen array steps by its declared element width, not an
+    /// assumed `uint64_t`, and sign-extends signed elements.
+    #[test]
+    fn varlen_array_uses_schema_element_type() {
+        for (type_, elems) in [
+            (DECODE_TYPE_U32, vec![7u64, 0xffff_fffe, 3]),
+            (DECODE_TYPE_I16, vec![1u64, (-2i64) as u64, 300]),
+        ] {
+            let blob = build_blob(
+                "t",
+                "S",
+                vec![
+                    FieldSpec::scalar("n", DECODE_TYPE_U8, 0),
+                    FieldSpec::varlen("buckets", type_, 2, 1, 16),
+                ],
+                1,
+                "E",
+                "",
+            );
+            let schema = ProviderSchema::parse(&blob).unwrap();
+            let width = if type_ == DECODE_TYPE_U32 { 4 } else { 2 };
+            let mut payload = vec![elems.len() as u8, 0];
+            for v in &elems {
+                payload.extend_from_slice(&v.to_le_bytes()[..width]);
+            }
+            let r = PayloadReader::new(Some(&schema), 1, &payload, 0, payload.len());
+            assert_eq!(r.hist_u64s(16, 0, 8), elems, "type {type_}");
+        }
+    }
+
+    /// `PTR` is the blob's `word_size` wide; any other word size makes
+    /// pointer fields unreadable rather than guessed.
+    #[test]
+    fn ptr_width_follows_word_size() {
+        for (word_size, expect) in [
+            (8u8, Some(0x1122_3344_5566_7788u64)),
+            (4, Some(0x5566_7788)),
+            (2, None),
+        ] {
+            let mut blob = build_blob(
+                "t",
+                "S",
+                vec![FieldSpec::scalar("p", DECODE_TYPE_PTR, 0)],
+                1,
+                "E",
+                "",
+            );
+            blob[6] = word_size; // magic(4) + version(2)
+            let schema = ProviderSchema::parse(&blob).unwrap();
+            let payload = 0x1122_3344_5566_7788u64.to_le_bytes();
+            assert_eq!(
+                schema.read_field_u64(1, "p", &payload),
+                expect,
+                "word_size {word_size}"
+            );
+        }
+    }
+
+    /// Ports are network byte order with or without a schema, and
+    /// whether or not the schema field carries `NTOHS`; the schema
+    /// still supplies the offset.
+    #[test]
+    fn port_is_network_byte_order() {
+        let payload = [0x1f, 0x90]; // 8080 big-endian
+        for (annotation, expect) in [(DECODE_ANNOT_NTOHS, 8080u16), (DECODE_ANNOT_NONE, 8080)] {
+            let blob = build_blob(
+                "t",
+                "S",
+                vec![FieldSpec {
+                    annotation,
+                    ..FieldSpec::scalar("port", DECODE_TYPE_U16, 0)
+                }],
+                1,
+                "E",
+                "",
+            );
+            let schema = ProviderSchema::parse(&blob).unwrap();
+            let r = PayloadReader::new(Some(&schema), 1, &payload, 0, payload.len());
+            assert_eq!(r.port("port", 0), expect, "annotation {annotation}");
+        }
+        let r = PayloadReader::new(None, 1, &payload, 0, payload.len());
+        assert_eq!(r.port("port", 0), 8080);
+    }
+
+    /// With a schema, field presence is the schema's answer even when
+    /// the payload is long enough to have held the field.
+    #[test]
+    fn present_ignores_payload_size_when_typed() {
+        let blob = build_blob(
+            "t",
+            "S",
+            vec![FieldSpec::scalar("a", DECODE_TYPE_U64, 0)],
+            1,
+            "E",
+            "",
+        );
+        let schema = ProviderSchema::parse(&blob).unwrap();
+        let payload = [0u8; 64];
+        let typed = PayloadReader::new(Some(&schema), 1, &payload, 0, payload.len());
+        assert!(typed.present("a", 1000));
+        assert!(!typed.present("b", 8));
+        let untyped = PayloadReader::new(None, 1, &payload, 0, payload.len());
+        assert!(untyped.present("b", 64));
+        assert!(!untyped.present("b", 65));
     }
 
     #[test]
