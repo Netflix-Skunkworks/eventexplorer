@@ -67,6 +67,10 @@ object = { version = "0.36", features = ["read_core", "elf", "compression"] }
 gimli = { version = "0.31", default-features = false, features = ["read"] }
 addr2line = { version = "0.24", default-features = false }
 
+# elog_cli's heap budget writes its exit message and exits without allocating.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # macOS system APIs; these versions are already used by the GUI dependencies.
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

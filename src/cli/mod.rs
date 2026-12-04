@@ -50,6 +50,7 @@ mod sizes;
 pub use sizes::*;
 mod upload;
 pub use upload::*;
+pub mod budget;
 
 pub(crate) use crate::analysis::*;
 pub(crate) use crate::elog_parser::*;
@@ -64,6 +65,11 @@ fn print_usage() {
     eprintln!("Several files are treated as one continuous capture, so a rolled set");
     eprintln!("can be analyzed in one pass: `elog_cli capture-*.elog summary`. They may");
     eprintln!("be given in any order but must come from the same elog run.");
+    eprintln!();
+    eprintln!("  --max-mem <SIZE>     Heap budget (e.g. 12G); exit with status 3 instead of");
+    eprintln!("                       going past it. Default: half of MemAvailable (capped by");
+    eprintln!("                       the cgroup's memory.max) at start. Also ELOG_CLI_MAX_MEM;");
+    eprintln!("                       0 turns it off.");
     eprintln!();
     eprintln!("Commands:");
     eprintln!("  summary [--limiter]  Session summaries (default).  With --limiter, appends");
@@ -285,7 +291,11 @@ fn looks_like_path(arg: &str) -> bool {
 /// and dispatches to the matching `cmd_*` handler. Exits the process on
 /// argument or load errors (this is the program's top-level driver).
 pub fn run() {
-    let argv: Vec<String> = env::args().collect();
+    let mut argv: Vec<String> = env::args().collect();
+    if let Err(e) = budget::configure_from_args(&mut argv) {
+        eprintln!("Error: {e}");
+        process::exit(1);
+    }
     if argv.len() < 2 {
         print_usage();
         process::exit(1);

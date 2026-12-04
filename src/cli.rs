@@ -16,6 +16,9 @@
 //! the library's [`event_explorer::cli`] module so it can be unit/golden
 //! tested without spawning a process.
 
+#[global_allocator]
+static ALLOC: event_explorer::cli::budget::BudgetAlloc = event_explorer::cli::budget::BudgetAlloc;
+
 fn main() {
     event_explorer::cli::run();
 }
