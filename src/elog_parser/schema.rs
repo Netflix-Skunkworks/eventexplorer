@@ -14,6 +14,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use std::cell::Cell;
 
 // ---------------------------------------------------------------------------
 // EventLog v2 "decode blob" (`EDB1`) parser + format-string interpreter.
@@ -104,9 +105,123 @@ pub struct ProviderSchema {
     pub flags: Vec<DecodeTable>,
     pub structs: Vec<DecodeStruct>,
     pub events: Vec<DecodeEvent>,
-    /// `event_id → field name → field`, built once after parse so typed
-    /// ingest can look up offsets without scanning the struct each event.
-    event_fields: FxHashMap<u32, FxHashMap<String, DecodeField>>,
+    /// `event_id → index into events`; the first definition of an id
+    /// wins.
+    event_pos: FxHashMap<u32, usize>,
+    /// `event_id → resolved field layout`, built once after parse, so
+    /// per-event decoding never re-walks the schema.
+    layouts: FxHashMap<u32, EventLayout>,
+}
+
+/// One event's payload layout, resolved once when its blob is parsed:
+/// the struct's fields in schema order plus a name index. An event
+/// with no payload struct has an empty layout.
+#[derive(Debug, Clone, Default)]
+pub struct EventLayout {
+    fields: Vec<DecodeField>,
+    /// Field name → index into `fields`; the first occurrence wins.
+    by_name: FxHashMap<String, usize>,
+    /// No two fields share a name, so a field found by position is the
+    /// one a name lookup returns. Lets [`PayloadReader`] try the next
+    /// field in order before hashing.
+    unique_names: bool,
+}
+
+impl EventLayout {
+    fn new(fields: &[DecodeField]) -> Self {
+        let mut by_name = FxHashMap::default();
+        for (i, f) in fields.iter().enumerate() {
+            by_name.entry(f.name.clone()).or_insert(i);
+        }
+        let unique_names = by_name.len() == fields.len();
+        EventLayout {
+            fields: fields.to_vec(),
+            by_name,
+            unique_names,
+        }
+    }
+
+    /// The event's fields, in schema order.
+    pub fn fields(&self) -> &[DecodeField] {
+        &self.fields
+    }
+
+    pub fn field(&self, name: &str) -> Option<&DecodeField> {
+        self.by_name.get(name).map(|&i| &self.fields[i])
+    }
+
+    fn first_varlen(&self) -> Option<&DecodeField> {
+        self.fields
+            .iter()
+            .find(|f| f.flags & DECODE_FIELD_VARLEN != 0)
+    }
+
+    /// Element count of varlen field `f`, read from the field its
+    /// `varlen_count_index` names and capped by its `varlen_max`.
+    fn varlen_count(&self, f: &DecodeField, payload: &[u8]) -> usize {
+        if f.flags & DECODE_FIELD_VARLEN == 0 {
+            return 0;
+        }
+        let idx = f.varlen_count_index as usize;
+        let Some(count_field) = idx.checked_sub(1).and_then(|i| self.fields.get(i)) else {
+            return 0;
+        };
+        let n = load_uint(count_field, payload).unwrap_or(0) as usize;
+        if f.varlen_max == 0 {
+            n
+        } else {
+            n.min(f.varlen_max as usize)
+        }
+    }
+
+    fn varlen_bytes(&self, f: &DecodeField, payload: &[u8]) -> Vec<u8> {
+        let n = self.varlen_count(f, payload);
+        let elem = field_byte_size(f) as usize;
+        if elem == 0 {
+            return Vec::new();
+        }
+        let off = f.offset as usize;
+        let bytes = n.saturating_mul(elem);
+        if off >= payload.len() {
+            return Vec::new();
+        }
+        let end = off.saturating_add(bytes).min(payload.len());
+        payload[off..end].to_vec()
+    }
+
+    /// Raw bytes of field `f`: the whole runtime-sized array for a
+    /// varlen field, else the fixed-width field.
+    fn bytes(&self, f: &DecodeField, payload: &[u8]) -> Option<Vec<u8>> {
+        if f.flags & DECODE_FIELD_VARLEN != 0 {
+            return Some(self.varlen_bytes(f, payload));
+        }
+        let off = f.offset as usize;
+        let len = field_byte_size(f) as usize;
+        if len == 0 || off + len > payload.len() {
+            return None;
+        }
+        Some(payload[off..off + len].to_vec())
+    }
+
+    /// Varlen integer array `f`, each element widened to `u64`
+    /// (sign-extended for signed types). Element width and signedness
+    /// come from the field's schema type, not an assumed `uint64_t`.
+    fn varlen_u64s(&self, f: &DecodeField, payload: &[u8], max_n: usize) -> Vec<u64> {
+        let elem = field_byte_size(f) as usize;
+        if elem == 0 || elem > 8 {
+            return Vec::new();
+        }
+        let n = self.varlen_count(f, payload).min(max_n);
+        let off = f.offset as usize;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            match load_uint_at(f, payload, off + i * elem) {
+                Some(v) => out.push(v),
+                None => break,
+            }
+        }
+        out
+    }
 }
 
 /// Forward-only blob reader with bounds checking (`struct rdr` in
@@ -298,27 +413,34 @@ impl ProviderSchema {
             flags,
             structs,
             events,
-            event_fields: FxHashMap::default(),
+            event_pos: FxHashMap::default(),
+            layouts: FxHashMap::default(),
         };
         if !schema.validate() {
             return None;
         }
-        schema.index_fields();
+        schema.index_events();
         Some(schema)
     }
 
-    fn index_fields(&mut self) {
-        let mut event_fields = FxHashMap::default();
-        for ev in &self.events {
-            if let Some(st) = self.struct_for_event(ev) {
-                let mut fields = FxHashMap::default();
-                for f in &st.fields {
-                    fields.insert(f.name.clone(), f.clone());
-                }
-                event_fields.insert(ev.id, fields);
+    /// Resolve every event's layout once, so typed ingest looks an
+    /// event up with one hash instead of scanning `events` and
+    /// re-resolving field names on every payload.
+    fn index_events(&mut self) {
+        let mut event_pos = FxHashMap::default();
+        let mut layouts = FxHashMap::default();
+        for (i, ev) in self.events.iter().enumerate() {
+            if event_pos.contains_key(&ev.id) {
+                continue;
             }
+            event_pos.insert(ev.id, i);
+            let fields = self
+                .struct_for_event(ev)
+                .map_or(&[][..], |st| st.fields.as_slice());
+            layouts.insert(ev.id, EventLayout::new(fields));
         }
-        self.event_fields = event_fields;
+        self.event_pos = event_pos;
+        self.layouts = layouts;
     }
 
     /// Cross-reference validation (`validate_provider` in `decode.c`):
@@ -355,7 +477,7 @@ impl ProviderSchema {
     }
 
     pub fn find_event(&self, event_id: u32) -> Option<&DecodeEvent> {
-        self.events.iter().find(|e| e.id == event_id)
+        self.event_pos.get(&event_id).map(|&i| &self.events[i])
     }
 
     pub fn struct_for_event(&self, ev: &DecodeEvent) -> Option<&DecodeStruct> {
@@ -365,19 +487,28 @@ impl ProviderSchema {
         self.structs.get(ev.struct_index as usize - 1)
     }
 
+    /// The field layout resolved for `event_id` at parse time. `None`
+    /// exactly when the schema doesn't define the event.
+    pub fn layout(&self, event_id: u32) -> Option<&EventLayout> {
+        self.layouts.get(&event_id)
+    }
+
     /// Find a field by name in the struct backing `event_id`. Returns
     /// `None` if the event is unknown, has no payload struct, or the
     /// struct has no field with that name (the last case is exactly
     /// "this event doesn't/no-longer carries this field").
     pub fn find_field(&self, event_id: u32, field_name: &str) -> Option<&DecodeField> {
-        self.event_fields.get(&event_id)?.get(field_name)
+        self.layout(event_id)?.field(field_name)
     }
 
     /// Name this schema's enum table gives `value` for an enum-annotated
     /// field. Typed ingest keys off the name so a producer that renumbers
     /// an enum stays decodable (ELLA once inserted a value mid-table).
     pub fn enum_name(&self, event_id: u32, field_name: &str, value: u32) -> Option<&str> {
-        let f = self.find_field(event_id, field_name)?;
+        self.field_enum_name(self.find_field(event_id, field_name)?, value)
+    }
+
+    fn field_enum_name(&self, f: &DecodeField, value: u32) -> Option<&str> {
         if f.annotation != DECODE_ANNOT_ENUM {
             return None;
         }
@@ -390,36 +521,20 @@ impl ProviderSchema {
 
     /// Read a named scalar field's raw value out of `payload`, at the
     /// field's *actual* schema offset rather than any hardcoded
-    /// assumption. Used to rebuild a typed `EventPayload` from a schema
-    /// whose layout has drifted from a hardcoded decoder (see the
-    /// divergent-event routing in `core.rs`), so a struct reorder alone
-    /// doesn't cost the event its per-session plot data. Returns `None`
-    /// if the field isn't present in this schema (caller should default
-    /// the corresponding struct field, e.g. to 0) or doesn't fit `payload`.
+    /// assumption. Returns `None` if the field isn't present in this
+    /// schema (caller should default the corresponding struct field,
+    /// e.g. to 0) or doesn't fit `payload`.
     pub fn read_field_u64(&self, event_id: u32, field_name: &str, payload: &[u8]) -> Option<u64> {
-        field_u64(self.find_field(event_id, field_name)?, payload)
+        read_uint(self.find_field(event_id, field_name)?, payload)
     }
 
     /// Read a `CHAR_ARRAY` (or any field whose payload bytes are a
     /// NUL-terminated string) at the schema offset. Missing/truncated
     /// fields return an empty string.
     pub fn read_field_cstr(&self, event_id: u32, field_name: &str, payload: &[u8]) -> String {
-        let Some(f) = self.find_field(event_id, field_name) else {
-            return String::new();
-        };
-        let off = f.offset as usize;
-        let len = if f.type_ == DECODE_TYPE_CHAR_ARRAY {
-            f.char_len as usize
-        } else {
-            field_byte_size(f) as usize
-        };
-        if len == 0 || off >= payload.len() {
-            return String::new();
-        }
-        let end = (off + len).min(payload.len());
-        let raw = &payload[off..end];
-        let n = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-        String::from_utf8_lossy(&raw[..n]).to_string()
+        self.find_field(event_id, field_name)
+            .map(|f| field_cstr(f, payload))
+            .unwrap_or_default()
     }
 
     pub fn read_field_bytes(
@@ -428,16 +543,8 @@ impl ProviderSchema {
         field_name: &str,
         payload: &[u8],
     ) -> Option<Vec<u8>> {
-        let f = self.find_field(event_id, field_name)?;
-        if f.flags & DECODE_FIELD_VARLEN != 0 {
-            return Some(self.read_varlen_bytes(event_id, f, payload));
-        }
-        let off = f.offset as usize;
-        let len = field_byte_size(f) as usize;
-        if len == 0 || off + len > payload.len() {
-            return None;
-        }
-        Some(payload[off..off + len].to_vec())
+        let layout = self.layout(event_id)?;
+        layout.bytes(layout.field(field_name)?, payload)
     }
 
     pub fn read_field_in_addr(
@@ -446,17 +553,7 @@ impl ProviderSchema {
         field_name: &str,
         payload: &[u8],
     ) -> Option<Ipv4Addr> {
-        let f = self.find_field(event_id, field_name)?;
-        let off = f.offset as usize;
-        if off + 4 > payload.len() {
-            return None;
-        }
-        Some(Ipv4Addr::new(
-            payload[off],
-            payload[off + 1],
-            payload[off + 2],
-            payload[off + 3],
-        ))
+        field_in_addr(self.find_field(event_id, field_name)?, payload)
     }
 
     pub fn read_field_in6_addr(
@@ -465,21 +562,13 @@ impl ProviderSchema {
         field_name: &str,
         payload: &[u8],
     ) -> Option<Ipv6Addr> {
-        let b = self.read_field_bytes(event_id, field_name, payload)?;
-        if b.len() < 16 {
-            return None;
-        }
-        let mut o = [0u8; 16];
-        o.copy_from_slice(&b[..16]);
-        Some(Ipv6Addr::from(o))
+        in6_addr_from(&self.read_field_bytes(event_id, field_name, payload)?)
     }
 
     /// Trailing integer array (histograms, CPU frames), each element
-    /// widened to `u64` (sign-extended for signed types). Uses the named
-    /// varlen field when present; otherwise the struct's first varlen
-    /// field. Element width and signedness come from the field's schema
-    /// type, not an assumed `uint64_t`. `max_n` caps the count (schema
-    /// `varlen_max` also applies).
+    /// widened to `u64`. Uses the named varlen field when present;
+    /// otherwise the struct's first varlen field. `max_n` caps the
+    /// count (schema `varlen_max` also applies).
     pub fn read_varlen_u64s(
         &self,
         event_id: u32,
@@ -487,71 +576,14 @@ impl ProviderSchema {
         payload: &[u8],
         max_n: usize,
     ) -> Vec<u64> {
-        let Some(f) = field_name
-            .and_then(|n| self.find_field(event_id, n))
-            .or_else(|| self.first_varlen_field(event_id))
-        else {
+        let Some(layout) = self.layout(event_id) else {
             return Vec::new();
         };
-        let elem = field_byte_size(f) as usize;
-        if elem == 0 || elem > 8 {
-            return Vec::new();
-        }
-        let n = self.varlen_count(event_id, f, payload).min(max_n);
-        let off = f.offset as usize;
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            match load_uint_at(f, payload, off + i * elem) {
-                Some(v) => out.push(v),
-                None => break,
-            }
-        }
-        out
-    }
-
-    fn first_varlen_field(&self, event_id: u32) -> Option<&DecodeField> {
-        let ev = self.find_event(event_id)?;
-        let st = self.struct_for_event(ev)?;
-        st.fields
-            .iter()
-            .find(|f| f.flags & DECODE_FIELD_VARLEN != 0)
-    }
-
-    fn varlen_count(&self, event_id: u32, f: &DecodeField, payload: &[u8]) -> usize {
-        if f.flags & DECODE_FIELD_VARLEN == 0 {
-            return 0;
-        }
-        let Some(ev) = self.find_event(event_id) else {
-            return 0;
-        };
-        let Some(st) = self.struct_for_event(ev) else {
-            return 0;
-        };
-        let idx = f.varlen_count_index as usize;
-        if idx == 0 || idx > st.fields.len() {
-            return 0;
-        }
-        let n = load_uint(&st.fields[idx - 1], payload).unwrap_or(0) as usize;
-        if f.varlen_max == 0 {
-            n
-        } else {
-            n.min(f.varlen_max as usize)
-        }
-    }
-
-    fn read_varlen_bytes(&self, event_id: u32, f: &DecodeField, payload: &[u8]) -> Vec<u8> {
-        let n = self.varlen_count(event_id, f, payload);
-        let elem = field_byte_size(f) as usize;
-        if elem == 0 {
-            return Vec::new();
-        }
-        let off = f.offset as usize;
-        let bytes = n.saturating_mul(elem);
-        if off >= payload.len() {
-            return Vec::new();
-        }
-        let end = (off + bytes).min(payload.len());
-        payload[off..end].to_vec()
+        field_name
+            .and_then(|n| layout.field(n))
+            .or_else(|| layout.first_varlen())
+            .map(|f| layout.varlen_u64s(f, payload, max_n))
+            .unwrap_or_default()
     }
 
     /// Render `payload` for `event_id` using the event's schema format
@@ -857,13 +889,17 @@ impl ProviderSchema {
 
 /// Reads named fields from a payload, using the embedded schema's offsets
 /// when one is present and hardcoded natural-alignment offsets otherwise.
+///
+/// With a schema, the event's [`EventLayout`] is looked up once, here.
+/// Each field read then tries the field after the last one read before
+/// falling back to the layout's name index: decoders read in struct
+/// order, so most reads cost one string compare.
 pub struct PayloadReader<'a> {
     schema: Option<&'a ProviderSchema>,
-    event_id: u32,
+    layout: Option<&'a EventLayout>,
     payload: &'a [u8],
-    /// Resolved once per event so each field read is one name lookup.
-    typed: bool,
-    fields: Option<&'a FxHashMap<String, DecodeField>>,
+    /// Index of the field after the last one [`Self::field`] returned.
+    next: Cell<usize>,
 }
 
 impl<'a> PayloadReader<'a> {
@@ -876,36 +912,52 @@ impl<'a> PayloadReader<'a> {
     ) -> Self {
         let end = off.saturating_add(size).min(data.len());
         let payload = if off < end { &data[off..end] } else { &[] };
-        let typed = schema.is_some_and(|s| s.find_event(event_id).is_some());
-        let fields = schema.and_then(|s| s.event_fields.get(&event_id));
         Self {
             schema,
-            event_id,
+            layout: schema.and_then(|s| s.layout(event_id)),
             payload,
-            typed,
-            fields,
+            next: Cell::new(0),
         }
-    }
-
-    fn field(&self, name: &str) -> Option<&'a DecodeField> {
-        self.fields?.get(name)
-    }
-
-    fn typed_u64(&self, name: &str) -> u64 {
-        self.field(name)
-            .and_then(|f| field_u64(f, self.payload))
-            .unwrap_or(0)
     }
 
     /// The event is in the resolved schema — typed ingest should use
     /// schema offsets even when the payload is shorter than the
     /// natural-alignment size guard.
     pub fn typed(&self) -> bool {
-        self.typed
+        self.layout.is_some()
+    }
+
+    /// Field `name` for a read: the next field in schema order when it
+    /// matches, else by name.
+    fn field(&self, name: &str) -> Option<&'a DecodeField> {
+        let layout = self.layout?;
+        let i = self.next.get();
+        if layout.unique_names {
+            if let Some(f) = layout.fields.get(i) {
+                if f.name == name {
+                    self.next.set(i + 1);
+                    return Some(f);
+                }
+            }
+        }
+        let i = *layout.by_name.get(name)?;
+        self.next.set(i + 1);
+        Some(&layout.fields[i])
+    }
+
+    /// Field `name` without moving the read position.
+    fn lookup(&self, name: &str) -> Option<&'a DecodeField> {
+        self.layout?.field(name)
+    }
+
+    fn uint(&self, name: &str) -> u64 {
+        self.field(name)
+            .and_then(|f| read_uint(f, self.payload))
+            .unwrap_or(0)
     }
 
     pub fn has(&self, name: &str) -> bool {
-        self.field(name).is_some()
+        self.lookup(name).is_some()
     }
 
     /// Whether the payload carries field `name`. With a schema that is
@@ -923,25 +975,25 @@ impl<'a> PayloadReader<'a> {
 
     /// Byte width the schema gives field `name`.
     pub fn field_size(&self, name: &str) -> Option<u16> {
-        self.field(name).map(field_byte_size)
+        self.lookup(name).map(field_byte_size)
     }
 
     /// Name this event's schema gives `value` for an enum field, so a
     /// decoder can match on the name instead of pinning the number.
     pub fn enum_name(&self, name: &str, value: u32) -> Option<&str> {
-        self.schema?.enum_name(self.event_id, name, value)
+        self.schema?.field_enum_name(self.lookup(name)?, value)
     }
 
     pub fn u8(&self, name: &str, off: usize) -> u8 {
-        if self.typed {
-            return self.typed_u64(name) as u8;
+        if self.typed() {
+            return self.uint(name) as u8;
         }
         self.payload.get(off).copied().unwrap_or(0)
     }
 
     pub fn u16(&self, name: &str, off: usize) -> u16 {
-        if self.typed {
-            return self.typed_u64(name) as u16;
+        if self.typed() {
+            return self.uint(name) as u16;
         }
         if off + 2 > self.payload.len() {
             return 0;
@@ -950,8 +1002,8 @@ impl<'a> PayloadReader<'a> {
     }
 
     pub fn u32(&self, name: &str, off: usize) -> u32 {
-        if self.typed {
-            return self.typed_u64(name) as u32;
+        if self.typed() {
+            return self.uint(name) as u32;
         }
         if off + 4 > self.payload.len() {
             return 0;
@@ -960,8 +1012,8 @@ impl<'a> PayloadReader<'a> {
     }
 
     pub fn u64(&self, name: &str, off: usize) -> u64 {
-        if self.typed {
-            return self.typed_u64(name);
+        if self.typed() {
+            return self.uint(name);
         }
         if off + 8 > self.payload.len() {
             return 0;
@@ -980,9 +1032,9 @@ impl<'a> PayloadReader<'a> {
     pub fn cstr(&self, name: &str, off: usize, max: usize) -> String {
         if self.typed() {
             return self
-                .schema
-                .unwrap()
-                .read_field_cstr(self.event_id, name, self.payload);
+                .field(name)
+                .map(|f| field_cstr(f, self.payload))
+                .unwrap_or_default();
         }
         if off >= self.payload.len() {
             return String::new();
@@ -996,29 +1048,26 @@ impl<'a> PayloadReader<'a> {
     /// Text in either a `CHAR_ARRAY` or a varlen `uint8_t[len]` field
     /// (e.g. nginx `uri`); untyped reads fall back to [`Self::cstr`].
     pub fn text(&self, name: &str, off: usize, max: usize) -> String {
-        if let Some(s) = self.schema.filter(|_| self.typed()) {
-            if s.find_field(self.event_id, name)
-                .is_some_and(|f| f.flags & DECODE_FIELD_VARLEN != 0)
-            {
-                let raw = s
-                    .read_field_bytes(self.event_id, name, self.payload)
-                    .unwrap_or_default();
+        if let Some(layout) = self.layout {
+            let Some(f) = self.field(name) else {
+                return String::new();
+            };
+            if f.flags & DECODE_FIELD_VARLEN != 0 {
+                let raw = layout.varlen_bytes(f, self.payload);
                 let n = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
                 return String::from_utf8_lossy(&raw[..n]).to_string();
             }
+            return field_cstr(f, self.payload);
         }
         self.cstr(name, off, max)
     }
 
     pub fn in_addr(&self, name: &str, off: usize) -> Ipv4Addr {
         if self.typed() {
-            if let Some(a) =
-                self.schema
-                    .unwrap()
-                    .read_field_in_addr(self.event_id, name, self.payload)
-            {
-                return a;
-            }
+            return self
+                .field(name)
+                .and_then(|f| field_in_addr(f, self.payload))
+                .unwrap_or(Ipv4Addr::UNSPECIFIED);
         }
         if off + 4 <= self.payload.len() {
             Ipv4Addr::from(<[u8; 4]>::try_from(&self.payload[off..off + 4]).unwrap())
@@ -1028,14 +1077,12 @@ impl<'a> PayloadReader<'a> {
     }
 
     pub fn in6_addr(&self, name: &str, off: usize) -> Ipv6Addr {
-        if self.typed() {
-            if let Some(a) =
-                self.schema
-                    .unwrap()
-                    .read_field_in6_addr(self.event_id, name, self.payload)
-            {
-                return a;
-            }
+        if let Some(layout) = self.layout {
+            return self
+                .field(name)
+                .and_then(|f| layout.bytes(f, self.payload))
+                .and_then(|b| in6_addr_from(&b))
+                .unwrap_or(Ipv6Addr::UNSPECIFIED);
         }
         if off + 16 <= self.payload.len() {
             let mut o = [0u8; 16];
@@ -1051,17 +1098,14 @@ impl<'a> PayloadReader<'a> {
     /// hardcoded `from_be_bytes` readers).
     pub fn port(&self, name: &str, off: usize) -> u16 {
         if self.typed() {
-            let s = self.schema.unwrap();
-            if let Some(f) = s.find_field(self.event_id, name) {
-                if f.annotation == DECODE_ANNOT_NTOHS {
-                    return s
-                        .read_field_u64(self.event_id, name, self.payload)
-                        .unwrap_or(0) as u16;
-                }
-                let v = load_uint(f, self.payload).unwrap_or(0) as u16;
-                return v.swap_bytes();
+            let Some(f) = self.field(name) else {
+                return 0;
+            };
+            if f.annotation == DECODE_ANNOT_NTOHS {
+                return read_uint(f, self.payload).unwrap_or(0) as u16;
             }
-            return 0;
+            let v = load_uint(f, self.payload).unwrap_or(0) as u16;
+            return v.swap_bytes();
         }
         if off + 2 > self.payload.len() {
             return 0;
@@ -1071,48 +1115,31 @@ impl<'a> PayloadReader<'a> {
 
     /// IP bytes (varlen) or a `CHAR_ARRAY` / `IN_ADDR` / `IN6_ADDR`.
     pub fn ip_or_cstr(&self, name: &str, off: usize, max: usize) -> String {
-        if self.typed() {
-            let s = self.schema.unwrap();
-            if let Some(f) = s.find_field(self.event_id, name) {
-                match f.type_ {
-                    DECODE_TYPE_CHAR_ARRAY => {
-                        return s.read_field_cstr(self.event_id, name, self.payload);
-                    }
-                    DECODE_TYPE_IN_ADDR => {
-                        return s
-                            .read_field_in_addr(self.event_id, name, self.payload)
-                            .map(|a| a.to_string())
-                            .unwrap_or_default();
-                    }
-                    DECODE_TYPE_IN6_ADDR => {
-                        if let Some(b) = s.read_field_bytes(self.event_id, name, self.payload) {
-                            if b.len() >= 16 {
-                                let mut o = [0u8; 16];
-                                o.copy_from_slice(&b[..16]);
-                                return std::net::Ipv6Addr::from(o).to_string();
-                            }
-                        }
-                        return String::new();
-                    }
-                    _ => {
-                        let b = s
-                            .read_field_bytes(self.event_id, name, self.payload)
-                            .unwrap_or_default();
-                        return format_ip_addr(&b);
-                    }
-                }
-            }
-            return String::new();
+        if let Some(layout) = self.layout {
+            let Some(f) = self.field(name) else {
+                return String::new();
+            };
+            return match f.type_ {
+                DECODE_TYPE_CHAR_ARRAY => field_cstr(f, self.payload),
+                DECODE_TYPE_IN_ADDR => field_in_addr(f, self.payload)
+                    .map(|a| a.to_string())
+                    .unwrap_or_default(),
+                DECODE_TYPE_IN6_ADDR => layout
+                    .bytes(f, self.payload)
+                    .and_then(|b| in6_addr_from(&b))
+                    .map(|a| a.to_string())
+                    .unwrap_or_default(),
+                _ => format_ip_addr(&layout.bytes(f, self.payload).unwrap_or_default()),
+            };
         }
         self.cstr(name, off, max)
     }
 
     pub fn varlen_bytes(&self, name: &str, off: usize, count: usize) -> Vec<u8> {
-        if self.typed() {
+        if let Some(layout) = self.layout {
             return self
-                .schema
-                .unwrap()
-                .read_field_bytes(self.event_id, name, self.payload)
+                .field(name)
+                .and_then(|f| layout.bytes(f, self.payload))
                 .unwrap_or_default();
         }
         if off >= self.payload.len() {
@@ -1123,11 +1150,11 @@ impl<'a> PayloadReader<'a> {
     }
 
     pub fn hist_u64s(&self, max_n: usize, count_off: usize, data_off: usize) -> Vec<u64> {
-        if self.typed() {
-            return self
-                .schema
-                .unwrap()
-                .read_varlen_u64s(self.event_id, None, self.payload, max_n);
+        if let Some(layout) = self.layout {
+            return layout
+                .first_varlen()
+                .map(|f| layout.varlen_u64s(f, self.payload, max_n))
+                .unwrap_or_default();
         }
         let n = (self.payload.get(count_off).copied().unwrap_or(0) as usize).min(max_n);
         let mut out = Vec::with_capacity(n);
@@ -1201,11 +1228,9 @@ fn field_is_signed(f: &DecodeField) -> bool {
     )
 }
 
-/// Read a field's little-endian integer value, sign-extended if signed
-/// (`load_uint` in `decode.c`). Returns `None` if the field doesn't fit
-/// in `payload` (truncated/short event) or has a non-integer type.
-/// A scalar field's value, byte-swapped when annotated `NTOHS`.
-fn field_u64(f: &DecodeField, payload: &[u8]) -> Option<u64> {
+/// [`load_uint`] plus `NTOHS`: the field's value as the schema says to
+/// read it.
+fn read_uint(f: &DecodeField, payload: &[u8]) -> Option<u64> {
     let v = load_uint(f, payload)?;
     if f.annotation == DECODE_ANNOT_NTOHS {
         Some((v as u16).swap_bytes() as u64)
@@ -1214,6 +1239,38 @@ fn field_u64(f: &DecodeField, payload: &[u8]) -> Option<u64> {
     }
 }
 
+/// A `CHAR_ARRAY` (or any field whose bytes are a NUL-terminated
+/// string) at its schema offset; empty when missing or truncated.
+fn field_cstr(f: &DecodeField, payload: &[u8]) -> String {
+    let off = f.offset as usize;
+    let len = if f.type_ == DECODE_TYPE_CHAR_ARRAY {
+        f.char_len as usize
+    } else {
+        field_byte_size(f) as usize
+    };
+    if len == 0 || off >= payload.len() {
+        return String::new();
+    }
+    let end = (off + len).min(payload.len());
+    let raw = &payload[off..end];
+    let n = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    String::from_utf8_lossy(&raw[..n]).to_string()
+}
+
+fn field_in_addr(f: &DecodeField, payload: &[u8]) -> Option<Ipv4Addr> {
+    let off = f.offset as usize;
+    let b: [u8; 4] = payload.get(off..off.checked_add(4)?)?.try_into().ok()?;
+    Some(Ipv4Addr::from(b))
+}
+
+fn in6_addr_from(b: &[u8]) -> Option<Ipv6Addr> {
+    let o: [u8; 16] = b.get(..16)?.try_into().ok()?;
+    Some(Ipv6Addr::from(o))
+}
+
+/// Read a field's little-endian integer value, sign-extended if signed
+/// (`load_uint` in `decode.c`). Returns `None` if the field doesn't fit
+/// in `payload` (truncated/short event) or has a non-integer type.
 fn load_uint(f: &DecodeField, payload: &[u8]) -> Option<u64> {
     load_uint_at(f, payload, f.offset as usize)
 }
@@ -1792,6 +1849,103 @@ mod tests {
         let untyped = PayloadReader::new(None, 1, &payload, 0, payload.len());
         assert!(untyped.present("b", 64));
         assert!(!untyped.present("b", 65));
+    }
+
+    fn layout_test_schema(fields: Vec<FieldSpec>) -> ProviderSchema {
+        ProviderSchema::parse(&build_blob("t", "S", fields, 1, "E", "")).unwrap()
+    }
+
+    /// Reads hit the in-order fast path or the name index depending on
+    /// call order; both must return the same field.
+    #[test]
+    fn field_reads_are_order_independent() {
+        let schema = layout_test_schema(vec![
+            FieldSpec::scalar("a", DECODE_TYPE_U32, 0),
+            FieldSpec::scalar("b", DECODE_TYPE_U16, 4),
+            FieldSpec::scalar("c", DECODE_TYPE_U64, 8),
+        ]);
+        let mut payload = vec![0u8; 16];
+        payload[0..4].copy_from_slice(&11u32.to_le_bytes());
+        payload[4..6].copy_from_slice(&22u16.to_le_bytes());
+        payload[8..16].copy_from_slice(&33u64.to_le_bytes());
+        for order in [["a", "b", "c"], ["c", "a", "b"], ["b", "b", "a"]] {
+            let r = PayloadReader::new(Some(&schema), 1, &payload, 0, payload.len());
+            for name in order {
+                let want = match name {
+                    "a" => 11,
+                    "b" => 22,
+                    _ => 33,
+                };
+                assert_eq!(r.u64(name, 0), want, "{name} in {order:?}");
+            }
+            assert_eq!(r.u64("missing", 0), 0);
+        }
+    }
+
+    /// With a duplicated field name the positional fast path is off, so
+    /// every read resolves to the name index's (first) definition.
+    #[test]
+    fn duplicate_field_names_read_the_first_definition() {
+        let schema = layout_test_schema(vec![
+            FieldSpec::scalar("x", DECODE_TYPE_U8, 0),
+            FieldSpec::scalar("x", DECODE_TYPE_U8, 1),
+        ]);
+        let payload = [5u8, 9];
+        let r = PayloadReader::new(Some(&schema), 1, &payload, 0, payload.len());
+        assert_eq!(r.u8("x", 0), 5);
+        assert_eq!(r.u8("x", 0), 5);
+        assert_eq!(schema.read_field_u64(1, "x", &payload), Some(5));
+    }
+
+    /// A blob defining an event id twice resolves both the event and its
+    /// field layout to the first definition.
+    #[test]
+    fn duplicate_event_ids_resolve_to_the_first_definition() {
+        let blob = build_blob_multi(
+            "t",
+            &[
+                StructSpec {
+                    name: "First",
+                    fields: vec![FieldSpec::scalar("v", DECODE_TYPE_U8, 0)],
+                },
+                StructSpec {
+                    name: "Second",
+                    fields: vec![FieldSpec::scalar("v", DECODE_TYPE_U8, 1)],
+                },
+            ],
+            &[
+                EventSpec {
+                    id: 7,
+                    name: "A",
+                    struct_index: 1,
+                    format: "",
+                },
+                EventSpec {
+                    id: 7,
+                    name: "B",
+                    struct_index: 2,
+                    format: "",
+                },
+            ],
+        );
+        let schema = ProviderSchema::parse(&blob).unwrap();
+        assert_eq!(schema.find_event(7).unwrap().name, "A");
+        assert_eq!(schema.read_field_u64(7, "v", &[1, 2]), Some(1));
+    }
+
+    /// With a schema, an address field the schema lacks is unspecified,
+    /// not read from the hardcoded fallback offset.
+    #[test]
+    fn typed_address_without_field_is_unspecified() {
+        let schema = layout_test_schema(vec![FieldSpec::scalar("other", DECODE_TYPE_U32, 0)]);
+        let payload = [
+            10u8, 0, 0, 1, 0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ];
+        let r = PayloadReader::new(Some(&schema), 1, &payload, 0, payload.len());
+        assert_eq!(r.in_addr("src_addr", 0), Ipv4Addr::UNSPECIFIED);
+        assert_eq!(r.in6_addr("src_addr", 4), Ipv6Addr::UNSPECIFIED);
+        let untyped = PayloadReader::new(None, 1, &payload, 0, payload.len());
+        assert_eq!(untyped.in_addr("src_addr", 0), Ipv4Addr::new(10, 0, 0, 1));
     }
 
     #[test]

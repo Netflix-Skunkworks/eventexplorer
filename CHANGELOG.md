@@ -59,7 +59,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   load: 19 PDX parts of `ifsamples` went from an OOM kill at 13 GB to 1.6 GB. The File
   Info header omits counts for data the command didn't load.
 
+- Captures with embedded schemas load faster still. Each event's field
+  layout is now resolved once, when the schema is parsed, and finding an
+  event is a hash lookup instead of a scan. Field reads in struct order
+  skip the name lookup. `elog_cli stats` on a 6.1M-event c117 relay
+  part went from 2.45 s to 2.20 s (-10%), with identical output.
+
 ### Fixed
+
+- With a schema, an IPv4/IPv6 address field the schema doesn't define
+  now reads as unspecified, instead of falling back to the hardcoded
+  schema-less offset.
 
 - When a capture embeds a provider's schema, decoding now takes the
   whole layout from it, with no hardcoded assumptions. Hardcoded
