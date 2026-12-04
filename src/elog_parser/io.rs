@@ -71,6 +71,97 @@ pub fn shell_quote(s: &str) -> String {
     out
 }
 
+/// Which parts of a [`ParsedCapture`] a caller reads. File info and the
+/// provider table are always kept; everything else can be dropped right
+/// after each file is parsed, before a rolled set is merged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keep {
+    pub sessions: bool,
+    pub stars_agg: bool,
+    pub stars_pace: bool,
+    pub cpu: bool,
+    pub ifs: bool,
+    pub tcp_samples: bool,
+    pub ella: bool,
+    /// `EllaProfile::events`, the bulk of a relay capture's ELLA data.
+    pub ella_events: bool,
+    pub nginx: bool,
+    pub hpts_wheel: bool,
+    pub generic: bool,
+    pub mem: bool,
+}
+
+impl Keep {
+    pub const ALL: Keep = Keep {
+        sessions: true,
+        stars_agg: true,
+        stars_pace: true,
+        cpu: true,
+        ifs: true,
+        tcp_samples: true,
+        ella: true,
+        ella_events: true,
+        nginx: true,
+        hpts_wheel: true,
+        generic: true,
+        mem: true,
+    };
+
+    pub const NONE: Keep = Keep {
+        sessions: false,
+        stars_agg: false,
+        stars_pace: false,
+        cpu: false,
+        ifs: false,
+        tcp_samples: false,
+        ella: false,
+        ella_events: false,
+        nginx: false,
+        hpts_wheel: false,
+        generic: false,
+        mem: false,
+    };
+
+    /// Replace every part `self` leaves out with its empty default.
+    pub fn prune(&self, c: &mut ParsedCapture) {
+        if !self.sessions {
+            c.0 = Default::default();
+        }
+        if !self.stars_agg {
+            c.1 = Vec::new();
+        }
+        if !self.stars_pace {
+            c.2 = Vec::new();
+        }
+        if !self.cpu {
+            c.3 = Default::default();
+        }
+        if !self.ifs {
+            c.4 = Default::default();
+        }
+        if !self.tcp_samples {
+            c.5 = Default::default();
+        }
+        if !self.ella {
+            c.6 = Default::default();
+        } else if !self.ella_events {
+            c.6.events = Vec::new();
+        }
+        if !self.nginx {
+            c.7 = Default::default();
+        }
+        if !self.hpts_wheel {
+            c.10.hpts_wheel_events = Vec::new();
+        }
+        if !self.generic {
+            c.10.generic_events = Vec::new();
+        }
+        if !self.mem {
+            c.10.mem = Default::default();
+        }
+    }
+}
+
 /// One gzip member, already past its header. Read it to EOF before
 /// [`GzipMember::into_inner`]: that returns the underlying reader
 /// positioned at the next member.
@@ -538,9 +629,14 @@ pub fn parse_elog(filepath: &str) -> Result<ParsedCapture> {
 /// is merged as one rolled set.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse_elog_with_progress(filepath: &str, progress: &LoadProgress) -> Result<ParsedCapture> {
+    parse_path(filepath, progress, Keep::ALL)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_path(filepath: &str, progress: &LoadProgress, keep: Keep) -> Result<ParsedCapture> {
     progress.store_permille(0);
     let parts = open_captures(filepath, Some(progress))?;
-    parse_opened_parts(filepath, parts, progress)
+    parse_opened_parts(filepath, parts, progress, keep)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -548,6 +644,7 @@ fn parse_opened_parts(
     filepath: &str,
     parts: Vec<(String, FileData)>,
     progress: &LoadProgress,
+    keep: Keep,
 ) -> Result<ParsedCapture> {
     if parts.len() <= 1 {
         let data = parts
@@ -560,6 +657,7 @@ fn parse_opened_parts(
         progress.store_permille(50);
         let mut capture = parse_elog_core(&data, Some(progress))?;
         attach_source(&mut capture.8, &capture.9, filepath);
+        keep.prune(&mut capture);
         return Ok(capture);
     }
 
@@ -578,6 +676,7 @@ fn parse_opened_parts(
         progress.set_status(format!("Parsing {name}…"));
         let mut capture = parse_elog_core(&data, Some(progress))?;
         attach_source_named(&mut capture.8, &capture.9, name);
+        keep.prune(&mut capture);
         captures.push(capture);
     }
     progress.set_window(merge_lo, parent_hi);
@@ -623,8 +722,16 @@ pub fn attach_source_named(info: &mut FileInfo, providers: &[Provider], name: St
 /// [`parse_elog`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse_elogs(filepaths: &[String]) -> Result<ParsedCapture> {
+    parse_elogs_keeping(filepaths, Keep::ALL)
+}
+
+/// [`parse_elogs`] that drops what `keep` leaves out from each file as
+/// soon as it is parsed, so a rolled set's peak footprint is one file's
+/// full parse plus the kept parts of the rest.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parse_elogs_keeping(filepaths: &[String], keep: Keep) -> Result<ParsedCapture> {
     let progress = LoadProgress::new();
-    parse_elogs_with_progress(filepaths, &progress)
+    parse_elogs_inner(filepaths, &progress, keep)
 }
 
 /// Progress-reporting counterpart to [`parse_elogs`]. Each file gets an
@@ -633,6 +740,15 @@ pub fn parse_elogs(filepaths: &[String]) -> Result<ParsedCapture> {
 pub fn parse_elogs_with_progress(
     filepaths: &[String],
     progress: &LoadProgress,
+) -> Result<ParsedCapture> {
+    parse_elogs_inner(filepaths, progress, Keep::ALL)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_elogs_inner(
+    filepaths: &[String],
+    progress: &LoadProgress,
+    keep: Keep,
 ) -> Result<ParsedCapture> {
     let mut unique: Vec<&String> = Vec::with_capacity(filepaths.len());
     for path in filepaths {
@@ -648,11 +764,11 @@ pub fn parse_elogs_with_progress(
     };
     if rest.is_empty() {
         progress.set_window(0, 1000);
-        return parse_elog_with_progress(first, progress);
+        return parse_path(first, progress, keep);
     }
 
-    // Merging keeps every file's parse result live at once, so the peak
-    // footprint is the whole set rather than one file. Reserve the last
+    // Merging keeps every file's kept parse result live at once, so the
+    // peak footprint is the whole set's kept parts plus one full file. Reserve the last
     // tenth of the bar for the fold itself, which on a large set is
     // minutes of sorting and rehashing, not an instant.
     let n = unique.len() as u32;
@@ -661,7 +777,7 @@ pub fn parse_elogs_with_progress(
         let idx = i as u32;
         progress.set_prefix(format!("[{}/{n}] ", idx + 1));
         progress.set_window(idx * 900 / n, (idx + 1) * 900 / n);
-        captures.push(parse_elog_with_progress(path, progress)?);
+        captures.push(parse_path(path, progress, keep)?);
     }
     progress.set_prefix("");
     progress.set_window(900, 1000);

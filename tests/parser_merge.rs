@@ -170,6 +170,29 @@ fn file_order_does_not_matter() {
     assert_eq!(with_dupe.8.sources.len(), 3);
 }
 
+/// Pruning each file before the merge leaves the kept profile exactly as
+/// a full merge builds it and empties the rest.
+#[test]
+fn keeping_one_profile_matches_the_full_merge() {
+    let paths = rolled_set("keep");
+    let full = parse_elogs(&paths).expect("merge full");
+    let keep = Keep {
+        ifs: true,
+        stars_agg: true,
+        ..Keep::NONE
+    };
+    let kept = parse_elogs_keeping(&paths, keep).expect("merge kept");
+
+    assert_eq!(format!("{:?}", full.4), format!("{:?}", kept.4));
+    assert_eq!(format!("{:?}", full.1), format!("{:?}", kept.1));
+    assert_eq!(full.8.capture_start, kept.8.capture_start);
+    assert_eq!(full.8.capture_end, kept.8.capture_end);
+    assert_eq!(full.8.sources.len(), kept.8.sources.len());
+    assert!(!full.0.is_empty());
+    assert!(kept.0.is_empty());
+    assert!(kept.3.samples.is_empty());
+}
+
 /// A single path through the multi-file loader is the single-file load.
 #[test]
 fn single_file_is_unchanged() {

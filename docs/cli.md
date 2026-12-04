@@ -77,8 +77,34 @@ within a single boot:
 
 The provider check names the conflicting id. Open the files separately.
 
-Note that merging holds every file's parse result in memory at once, so
-peak RSS is roughly the sum of the individual loads.
+Each file is parsed in turn and drops what the subcommand doesn't read
+before the next one loads, so a command that reads one provider
+(`ifsamples`, `ellastats`, `percore`, `flame`, `mem`, `starsagg`, …)
+peaks at about one file's full parse plus that provider's data from the
+rest; 19 parts of a PDX hour run `ifsamples` in 1.6 GB. Commands that
+read TCP sessions (`summary`, `events`, `rtt`, `httpreqs`, …) and
+`ellaevents` / `ellarings` keep their data from every file, so their peak
+RSS is roughly the sum of the individual loads. The `=== File Info ===`
+header leaves out the counts of anything the command didn't load.
+
+## Memory budget
+
+`elog_cli` counts its heap and exits with status 3 before going past a
+budget, rather than pushing the machine into the OOM killer:
+
+```
+elog_cli: out of memory budget: heap would reach 4.0 GiB, budget 4.0 GiB (half of available memory at start).
+Pass fewer capture parts, or set the budget with --max-mem <SIZE> or ELOG_CLI_MAX_MEM=<SIZE> (e.g. 12G; 0 turns it off).
+```
+
+The default is half of `MemAvailable` at start, capped by the headroom
+under the process's cgroup `memory.max` when one is set; off where
+neither can be read. `--max-mem <SIZE>` (anywhere on the command line)
+or `ELOG_CLI_MAX_MEM` sets it: `12G`, `512M`, a byte count, or `0` to
+turn it off. Several `elog_cli` processes started together each take half
+of what is left, so together they stay under what was available. The
+budget counts heap only; the mapped capture files are page cache and
+don't count.
 
 ## Subcommand index
 

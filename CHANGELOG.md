@@ -8,11 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `elog_cli` heap budget: it exits with status 3 and a message instead
+  of growing past half of available memory (capped by the cgroup's
+  `memory.max`). Set it with `--max-mem <SIZE>` or `ELOG_CLI_MAX_MEM`;
+  `0` turns it off.
+
 - Decode ELLA `SEGMENT_FETCH` (350), one origin live segment fetch;
   `elog_cli ellaevents` prints each one and a per-stream summary
   (actions, HTTP and CURL errors, `total_us` percentiles). Decode
   `PACER_STATS` (165), the origin pacer; `ellastats` prints a
   `PACER_STATS` table.
+
+### Changed
+
+- `elog_cli` drops what the subcommand doesn't read from each file of a
+  rolled set before loading the next, so provider-level commands
+  (`ifsamples`, `ellastats`, `percore`, `flame`, …) peak near one file's
+  load: 19 PDX parts of `ifsamples` went from an OOM kill at 13 GB to 1.6 GB. The File
+  Info header omits counts for data the command didn't load.
 
 ## [1.6.4] - 2026-12-03
 

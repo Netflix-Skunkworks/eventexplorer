@@ -342,6 +342,7 @@ pub fn run() {
         return;
     }
 
+    let keep = keep_for(command);
     let (
         sessions,
         stars_agg_samples,
@@ -354,7 +355,7 @@ pub fn run() {
         file_info,
         providers,
         schema,
-    ) = match parse_elogs(&filepaths) {
+    ) = match parse_elogs_keeping(&filepaths, keep) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("Error parsing {}: {e}", filepaths.join(" "));
@@ -476,9 +477,15 @@ pub fn run() {
             schema.mem.samples.len()
         );
     }
-    println!("  sessions:        {}", sessions.len());
-    println!("  stars_agg_samples:{}", stars_agg_samples.len());
-    println!("  stars_pace_samples:{}", stars_pace_samples.len());
+    if keep.sessions {
+        println!("  sessions:        {}", sessions.len());
+    }
+    if keep.stars_agg {
+        println!("  stars_agg_samples:{}", stars_agg_samples.len());
+    }
+    if keep.stars_pace {
+        println!("  stars_pace_samples:{}", stars_pace_samples.len());
+    }
     if !if_profile.is_empty() {
         println!(
             "  if_provider:     {} interfaces, {} samples, {} change events (period {} us)",
@@ -793,6 +800,57 @@ pub fn run() {
             print_usage();
             process::exit(1);
         }
+    }
+}
+
+/// What `command` reads from the parse. Each file of a rolled set drops
+/// the rest as soon as it is parsed, so a command that reads one provider
+/// never holds the whole set's sessions and CPU samples. Unknown commands
+/// keep everything, since they error out after the parse anyway.
+fn keep_for(command: &str) -> Keep {
+    let none = Keep::NONE;
+    match command {
+        "interfaces" | "ifsamples" | "ifevents" => Keep { ifs: true, ..none },
+        "tcpsamples" => Keep {
+            tcp_samples: true,
+            ..none
+        },
+        "ella" | "ellastats" => Keep { ella: true, ..none },
+        "ellaevents" | "ellarings" => Keep {
+            ella: true,
+            ella_events: true,
+            ..none
+        },
+        "nginx" | "nginxstats" | "nginxevents" | "nginxconns" | "nginxdiag" => Keep {
+            nginx: true,
+            ..none
+        },
+        "mem" => Keep { mem: true, ..none },
+        "starsagg" => Keep {
+            stars_agg: true,
+            ..none
+        },
+        "starspace" | "ratecollapse" => Keep {
+            stars_pace: true,
+            ..none
+        },
+        "generic" => Keep {
+            generic: true,
+            ..none
+        },
+        "hptsevents" | "hptslateness" | "hptsgaps" => Keep {
+            hpts_wheel: true,
+            ..none
+        },
+        "cpuinfo" | "flame" | "percore" => Keep { cpu: true, ..none },
+        "starsdiag" => Keep {
+            ifs: true,
+            stars_agg: true,
+            cpu: true,
+            ..none
+        },
+        "origin" | "hexdump" => none,
+        _ => Keep::ALL,
     }
 }
 
