@@ -37,7 +37,7 @@ native-bins = []
 eframe = "0.27"
 egui_extras = "0.27"
 egui_plot = "0.27"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 rustc-hash = "2"
 # JSON for the share-server uploads API (request bodies, response
 # records). Pure-Rust, wasm32-compatible.
