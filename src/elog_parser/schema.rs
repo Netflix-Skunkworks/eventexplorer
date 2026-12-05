@@ -385,13 +385,7 @@ impl ProviderSchema {
     /// if the field isn't present in this schema (caller should default
     /// the corresponding struct field, e.g. to 0) or doesn't fit `payload`.
     pub fn read_field_u64(&self, event_id: u32, field_name: &str, payload: &[u8]) -> Option<u64> {
-        let f = self.find_field(event_id, field_name)?;
-        let v = load_uint(f, payload)?;
-        if f.annotation == DECODE_ANNOT_NTOHS {
-            Some((v as u16).swap_bytes() as u64)
-        } else {
-            Some(v)
-        }
+        field_u64(self.find_field(event_id, field_name)?, payload)
     }
 
     /// Read a `CHAR_ARRAY` (or any field whose payload bytes are a
@@ -849,6 +843,9 @@ pub struct PayloadReader<'a> {
     schema: Option<&'a ProviderSchema>,
     event_id: u32,
     payload: &'a [u8],
+    /// Resolved once per event so each field read is one name lookup.
+    typed: bool,
+    fields: Option<&'a FxHashMap<String, DecodeField>>,
 }
 
 impl<'a> PayloadReader<'a> {
@@ -861,31 +858,41 @@ impl<'a> PayloadReader<'a> {
     ) -> Self {
         let end = off.saturating_add(size).min(data.len());
         let payload = if off < end { &data[off..end] } else { &[] };
+        let typed = schema.is_some_and(|s| s.find_event(event_id).is_some());
+        let fields = schema.and_then(|s| s.event_fields.get(&event_id));
         Self {
             schema,
             event_id,
             payload,
+            typed,
+            fields,
         }
+    }
+
+    fn field(&self, name: &str) -> Option<&'a DecodeField> {
+        self.fields?.get(name)
+    }
+
+    fn typed_u64(&self, name: &str) -> u64 {
+        self.field(name)
+            .and_then(|f| field_u64(f, self.payload))
+            .unwrap_or(0)
     }
 
     /// The event is in the resolved schema — typed ingest should use
     /// schema offsets even when the payload is shorter than the
     /// natural-alignment size guard.
     pub fn typed(&self) -> bool {
-        self.schema
-            .is_some_and(|s| s.find_event(self.event_id).is_some())
+        self.typed
     }
 
     pub fn has(&self, name: &str) -> bool {
-        self.schema
-            .is_some_and(|s| s.find_field(self.event_id, name).is_some())
+        self.field(name).is_some()
     }
 
     /// Byte width the schema gives field `name`.
     pub fn field_size(&self, name: &str) -> Option<u16> {
-        self.schema?
-            .find_field(self.event_id, name)
-            .map(field_byte_size)
+        self.field(name).map(field_byte_size)
     }
 
     /// Name this event's schema gives `value` for an enum field, so a
@@ -895,23 +902,15 @@ impl<'a> PayloadReader<'a> {
     }
 
     pub fn u8(&self, name: &str, off: usize) -> u8 {
-        if self.typed() {
-            return self
-                .schema
-                .unwrap()
-                .read_field_u64(self.event_id, name, self.payload)
-                .unwrap_or(0) as u8;
+        if self.typed {
+            return self.typed_u64(name) as u8;
         }
         self.payload.get(off).copied().unwrap_or(0)
     }
 
     pub fn u16(&self, name: &str, off: usize) -> u16 {
-        if self.typed() {
-            return self
-                .schema
-                .unwrap()
-                .read_field_u64(self.event_id, name, self.payload)
-                .unwrap_or(0) as u16;
+        if self.typed {
+            return self.typed_u64(name) as u16;
         }
         if off + 2 > self.payload.len() {
             return 0;
@@ -920,12 +919,8 @@ impl<'a> PayloadReader<'a> {
     }
 
     pub fn u32(&self, name: &str, off: usize) -> u32 {
-        if self.typed() {
-            return self
-                .schema
-                .unwrap()
-                .read_field_u64(self.event_id, name, self.payload)
-                .unwrap_or(0) as u32;
+        if self.typed {
+            return self.typed_u64(name) as u32;
         }
         if off + 4 > self.payload.len() {
             return 0;
@@ -934,12 +929,8 @@ impl<'a> PayloadReader<'a> {
     }
 
     pub fn u64(&self, name: &str, off: usize) -> u64 {
-        if self.typed() {
-            return self
-                .schema
-                .unwrap()
-                .read_field_u64(self.event_id, name, self.payload)
-                .unwrap_or(0);
+        if self.typed {
+            return self.typed_u64(name);
         }
         if off + 8 > self.payload.len() {
             return 0;
@@ -1181,6 +1172,16 @@ fn field_is_signed(f: &DecodeField) -> bool {
 /// Read a field's little-endian integer value, sign-extended if signed
 /// (`load_uint` in `decode.c`). Returns `None` if the field doesn't fit
 /// in `payload` (truncated/short event) or has a non-integer type.
+/// A scalar field's value, byte-swapped when annotated `NTOHS`.
+fn field_u64(f: &DecodeField, payload: &[u8]) -> Option<u64> {
+    let v = load_uint(f, payload)?;
+    if f.annotation == DECODE_ANNOT_NTOHS {
+        Some((v as u16).swap_bytes() as u64)
+    } else {
+        Some(v)
+    }
+}
+
 fn load_uint(f: &DecodeField, payload: &[u8]) -> Option<u64> {
     let sz = field_byte_size(f);
     if sz == 0 || sz > 8 {
