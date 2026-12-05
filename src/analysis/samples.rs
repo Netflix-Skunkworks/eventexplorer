@@ -6094,6 +6094,35 @@ pub fn build_ella_channel_plot_for(
     members: &[(u16, u64)],
     t0_us: u64,
 ) -> EllaChannelPlotData {
+    channel_plot_from_sources(prof, members, t0_us, &ella_member_sources(prof, members))
+}
+
+/// [`build_ella_channel_plot_for`] and [`build_ella_channel_events_for`]
+/// from one pass over the profile, built in parallel on native targets.
+pub fn build_ella_channel_plot_and_events_for(
+    prof: &EllaProfile,
+    members: &[(u16, u64)],
+    t0_us: u64,
+) -> (EllaChannelPlotData, EllaChannelEventList) {
+    let srcs = ella_member_sources(prof, members);
+    let plot = || channel_plot_from_sources(prof, members, t0_us, &srcs);
+    let events = || channel_events_from_sources(prof, members, t0_us, &srcs);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rayon::join(plot, events)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (plot(), events())
+    }
+}
+
+fn channel_plot_from_sources(
+    prof: &EllaProfile,
+    members: &[(u16, u64)],
+    t0_us: u64,
+    srcs: &FxHashMap<(u16, u64), EllaMemberSrc<'_>>,
+) -> EllaChannelPlotData {
     let mut out = EllaChannelPlotData {
         subscribers: Vec::new(),
         objects: Vec::new(),
@@ -6113,7 +6142,6 @@ pub fn build_ella_channel_plot_for(
         markers: Vec::new(),
     };
     let qualify = ella_tab_multi_node(members);
-    let srcs = ella_member_sources(prof, members);
     for &(pid, sid) in members {
         let Some(src) = srcs.get(&(pid, sid)) else {
             continue;
@@ -7338,6 +7366,15 @@ pub fn build_ella_channel_events_for(
     members: &[(u16, u64)],
     t0_us: u64,
 ) -> EllaChannelEventList {
+    channel_events_from_sources(prof, members, t0_us, &ella_member_sources(prof, members))
+}
+
+fn channel_events_from_sources(
+    prof: &EllaProfile,
+    members: &[(u16, u64)],
+    t0_us: u64,
+    srcs: &FxHashMap<(u16, u64), EllaMemberSrc<'_>>,
+) -> EllaChannelEventList {
     let mut out = EllaChannelEventList {
         rows: Vec::new(),
         n_joins: 0,
@@ -7349,7 +7386,6 @@ pub fn build_ella_channel_events_for(
         n_destroyed: 0,
     };
     let qualify = ella_tab_multi_node(members);
-    let srcs = ella_member_sources(prof, members);
     for &(pid, sid) in members {
         let Some(src) = srcs.get(&(pid, sid)) else {
             continue;

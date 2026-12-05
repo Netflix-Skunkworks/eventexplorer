@@ -186,102 +186,7 @@ impl EllaSamplesViewState {
         let mut ids = prof.fanout_provider_ids();
         ids.sort_by_key(|pid| prof.node_role(*pid).rank());
         let multi = ids.len() > 1;
-        let mut nodes = Vec::with_capacity(ids.len());
-        for &pid in &ids {
-            let (stack, rx_stack, tx_stack) =
-                analysis::build_ella_node_title_stacks(prof, t0_us, pid);
-            let frame_rate = analysis::build_ella_frame_rate_aggregate(prof, pid, t0_us);
-            let frame_duration_views = if prof.node_role(pid) == EllaNodeRole::Server {
-                vec![ella_frame_duration_view(
-                    prof,
-                    pid,
-                    t0_us,
-                    None,
-                    None,
-                    "ella_frame_duration_plot",
-                )]
-            } else {
-                vec![
-                    ella_frame_duration_view(
-                        prof,
-                        pid,
-                        t0_us,
-                        Some(ELLA_SIDE_UPSTREAM),
-                        Some("Internal"),
-                        "ella_frame_duration_internal_plot",
-                    ),
-                    ella_frame_duration_view(
-                        prof,
-                        pid,
-                        t0_us,
-                        Some(ELLA_SIDE_DOWNSTREAM),
-                        Some("External"),
-                        "ella_frame_duration_external_plot",
-                    ),
-                ]
-            };
-            let frame_ratio_views = if prof.node_role(pid) == EllaNodeRole::Server {
-                vec![ella_frame_ratio_view(
-                    prof,
-                    pid,
-                    t0_us,
-                    None,
-                    None,
-                    "ella_frame_ratio_plot",
-                )]
-            } else {
-                vec![
-                    ella_frame_ratio_view(
-                        prof,
-                        pid,
-                        t0_us,
-                        Some(ELLA_SIDE_UPSTREAM),
-                        Some("Internal"),
-                        "ella_frame_ratio_internal_plot",
-                    ),
-                    ella_frame_ratio_view(
-                        prof,
-                        pid,
-                        t0_us,
-                        Some(ELLA_SIDE_DOWNSTREAM),
-                        Some("External"),
-                        "ella_frame_ratio_external_plot",
-                    ),
-                ]
-            };
-            let color_off = if multi {
-                match prof.node_role(pid) {
-                    EllaNodeRole::Server => 0,
-                    EllaNodeRole::Relay => 4,
-                    EllaNodeRole::Other => 8,
-                }
-            } else {
-                0
-            };
-            let title_colors =
-                ella_title_colors(prof, &[&stack, &rx_stack, &tx_stack], pid, color_off);
-            let stack_peak_avg = stack_peak_avg(&stack.series);
-            let cdn = analysis::build_ella_cdn_metrics_plot_for(prof, pid, t0_us);
-            let object_timing = analysis::build_ella_object_timing_plot(prof, pid, t0_us);
-            nodes.push(EllaNodeViewState {
-                provider_id: pid,
-                label: prof.node_label(pid),
-                color_off,
-                role: prof.node_role(pid),
-                relay: analysis::build_ella_relay_plot_for(prof, pid, t0_us),
-                stack,
-                rx_stack,
-                tx_stack,
-                traffic: cdn.traffic,
-                joins: cdn.joins,
-                object_timing,
-                frame_rate,
-                frame_duration_views,
-                frame_ratio_views,
-                title_colors,
-                stack_peak_avg,
-            });
-        }
+        let nodes = par_map(&ids, |&pid| ella_node_view(prof, pid, t0_us, multi));
         let subs_total = |role: EllaNodeRole| {
             let parts: Vec<Vec<[f64; 2]>> = nodes
                 .iter()
@@ -307,6 +212,131 @@ impl EllaSamplesViewState {
             settle_frames: SETTLE_FRAMES,
             legend_inited: HashSet::new(),
         }
+    }
+}
+
+/// One Fanout node's System-tab views. The builders each walk the
+/// profile independently, so they run in parallel on native targets.
+fn ella_node_view(prof: &EllaProfile, pid: u16, t0_us: u64, multi: bool) -> EllaNodeViewState {
+    let duration_and_ratio = || {
+        let is_server = prof.node_role(pid) == EllaNodeRole::Server;
+        join(
+            || {
+                if is_server {
+                    vec![ella_frame_duration_view(
+                        prof,
+                        pid,
+                        t0_us,
+                        None,
+                        None,
+                        "ella_frame_duration_plot",
+                    )]
+                } else {
+                    vec![
+                        ella_frame_duration_view(
+                            prof,
+                            pid,
+                            t0_us,
+                            Some(ELLA_SIDE_UPSTREAM),
+                            Some("Internal"),
+                            "ella_frame_duration_internal_plot",
+                        ),
+                        ella_frame_duration_view(
+                            prof,
+                            pid,
+                            t0_us,
+                            Some(ELLA_SIDE_DOWNSTREAM),
+                            Some("External"),
+                            "ella_frame_duration_external_plot",
+                        ),
+                    ]
+                }
+            },
+            || {
+                if is_server {
+                    vec![ella_frame_ratio_view(
+                        prof,
+                        pid,
+                        t0_us,
+                        None,
+                        None,
+                        "ella_frame_ratio_plot",
+                    )]
+                } else {
+                    vec![
+                        ella_frame_ratio_view(
+                            prof,
+                            pid,
+                            t0_us,
+                            Some(ELLA_SIDE_UPSTREAM),
+                            Some("Internal"),
+                            "ella_frame_ratio_internal_plot",
+                        ),
+                        ella_frame_ratio_view(
+                            prof,
+                            pid,
+                            t0_us,
+                            Some(ELLA_SIDE_DOWNSTREAM),
+                            Some("External"),
+                            "ella_frame_ratio_external_plot",
+                        ),
+                    ]
+                }
+            },
+        )
+    };
+    let (
+        ((stack, rx_stack, tx_stack), frame_rate),
+        ((frame_duration_views, frame_ratio_views), (cdn, (object_timing, relay))),
+    ) = join(
+        || {
+            join(
+                || analysis::build_ella_node_title_stacks(prof, t0_us, pid),
+                || analysis::build_ella_frame_rate_aggregate(prof, pid, t0_us),
+            )
+        },
+        || {
+            join(duration_and_ratio, || {
+                join(
+                    || analysis::build_ella_cdn_metrics_plot_for(prof, pid, t0_us),
+                    || {
+                        join(
+                            || analysis::build_ella_object_timing_plot(prof, pid, t0_us),
+                            || analysis::build_ella_relay_plot_for(prof, pid, t0_us),
+                        )
+                    },
+                )
+            })
+        },
+    );
+    let color_off = if multi {
+        match prof.node_role(pid) {
+            EllaNodeRole::Server => 0,
+            EllaNodeRole::Relay => 4,
+            EllaNodeRole::Other => 8,
+        }
+    } else {
+        0
+    };
+    let title_colors = ella_title_colors(prof, &[&stack, &rx_stack, &tx_stack], pid, color_off);
+    let stack_peak_avg = stack_peak_avg(&stack.series);
+    EllaNodeViewState {
+        provider_id: pid,
+        label: prof.node_label(pid),
+        color_off,
+        role: prof.node_role(pid),
+        relay,
+        stack,
+        rx_stack,
+        tx_stack,
+        traffic: cdn.traffic,
+        joins: cdn.joins,
+        object_timing,
+        frame_rate,
+        frame_duration_views,
+        frame_ratio_views,
+        title_colors,
+        stack_peak_avg,
     }
 }
 
@@ -1515,8 +1545,8 @@ impl EllaChannelViewState {
             let (tx, rx) = mpsc::channel();
             let prof = Arc::clone(prof);
             std::thread::spawn(move || {
-                let data = analysis::build_ella_channel_plot_for(&prof, &members, t0_us);
-                let events = analysis::build_ella_channel_events_for(&prof, &members, t0_us);
+                let (data, events) =
+                    analysis::build_ella_channel_plot_and_events_for(&prof, &members, t0_us);
                 let caption = ella_channel_caption(&events, t_max);
                 let _ = tx.send((data, caption));
             });

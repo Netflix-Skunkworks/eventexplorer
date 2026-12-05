@@ -183,16 +183,43 @@ impl LoadedViews {
         t0_us: u64,
     ) -> Self {
         prog.set_status("Building Fanout views…");
+        let (
+            (ella_channel_list, ella_info),
+            (ella_samples_view, (interfaces_view, nginx_samples_view)),
+        ) = join(
+            || {
+                join(
+                    || analysis::build_ella_channel_list(ella),
+                    || analysis::ella_relay_summary(ella),
+                )
+            },
+            || {
+                join(
+                    || EllaSamplesViewState::new(ella, t0_us),
+                    || {
+                        join(
+                            || InterfacesViewState::new(if_profile, t0_us),
+                            || {
+                                (!nginx.is_empty()).then(|| {
+                                    NginxSamplesViewState::new(analysis::build_nginx_agg(
+                                        nginx, t0_us,
+                                    ))
+                                })
+                            },
+                        )
+                    },
+                )
+            },
+        );
         Self {
-            ella_channel_list: analysis::build_ella_channel_list(ella),
-            ella_info: analysis::ella_relay_summary(ella),
+            ella_channel_list,
+            ella_info,
             info_if_bytes: analysis::if_byte_totals(if_profile),
-            ella_samples_view: EllaSamplesViewState::new(ella, t0_us),
-            interfaces_view: InterfacesViewState::new(if_profile, t0_us),
+            ella_samples_view,
+            interfaces_view,
             ella_has_frame_timing: ella.has_frame_timing(),
             ella_fanout_ids: ella.fanout_provider_ids(),
-            nginx_samples_view: (!nginx.is_empty())
-                .then(|| NginxSamplesViewState::new(analysis::build_nginx_agg(nginx, t0_us))),
+            nginx_samples_view,
         }
     }
 }
@@ -204,6 +231,34 @@ pub(crate) fn log_ui_timing(what: &str, start: Instant) {
             "[timing] {what}: {:.1} ms",
             start.elapsed().as_secs_f64() * 1e3
         );
+    }
+}
+
+/// [`rayon::join`] on native targets; `a` then `b` on wasm.
+pub(crate) fn join<RA: Send, RB: Send>(
+    a: impl FnOnce() -> RA + Send,
+    b: impl FnOnce() -> RB + Send,
+) -> (RA, RB) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rayon::join(a, b)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (a(), b())
+    }
+}
+
+/// Order-preserving parallel map on native targets, sequential on wasm.
+pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        items.par_iter().map(f).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        items.iter().map(f).collect()
     }
 }
 
