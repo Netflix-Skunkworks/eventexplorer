@@ -24,6 +24,50 @@ pub struct NginxSamplesViewState {
     /// First draw of HTTP responses/sec hides TCP.
     pub(crate) rps_legend_init: bool,
     pub(crate) settle_frames: u8,
+    pub(crate) status_bins: BinCache<Vec<analysis::NginxNamedSeries>>,
+    gbps_bins: BinCache<Vec<[f64; 2]>>,
+    latency_bins: BinCache<Vec<analysis::NginxNamedSeries>>,
+    /// Small and large `(count, ms sum)` over the window.
+    latency_means: BinCache<[(u64, f64); 2]>,
+}
+
+impl NginxSamplesViewState {
+    pub(crate) fn new(agg: analysis::NginxAggData) -> Self {
+        Self {
+            agg,
+            rps_legend_init: true,
+            settle_frames: SETTLE_FRAMES,
+            status_bins: BinCache::default(),
+            gbps_bins: BinCache::default(),
+            latency_bins: BinCache::default(),
+            latency_means: BinCache::default(),
+        }
+    }
+}
+
+/// The last result of a binning pass, reused while the visible window
+/// and bucket count are unchanged (hover and repaint frames).
+#[derive(Default)]
+pub(crate) struct BinCache<T> {
+    key: Option<(u64, u64, usize)>,
+    value: T,
+}
+
+impl<T> BinCache<T> {
+    pub(crate) fn get(
+        &mut self,
+        vx0: f64,
+        vx1: f64,
+        nbins: usize,
+        compute: impl FnOnce() -> T,
+    ) -> &T {
+        let key = (vx0.to_bits(), vx1.to_bits(), nbins);
+        if self.key != Some(key) {
+            self.value = compute();
+            self.key = Some(key);
+        }
+        &self.value
+    }
 }
 
 /// Legend name and color for an nginx request lane. Class labels and
@@ -52,11 +96,10 @@ impl EventExplorerApp {
                 .as_ref()
                 .map(|f| f.capture_start)
                 .unwrap_or(0);
-            self.nginx_samples_view = Some(NginxSamplesViewState {
-                agg: analysis::build_nginx_agg(&self.nginx_profile, t0),
-                rps_legend_init: true,
-                settle_frames: SETTLE_FRAMES,
-            });
+            self.nginx_samples_view = Some(NginxSamplesViewState::new(analysis::build_nginx_agg(
+                &self.nginx_profile,
+                t0,
+            )));
         }
         if let Some(state) = self.nginx_samples_view.as_mut() {
             if state.settle_frames > 0 {
@@ -81,7 +124,8 @@ impl EventExplorerApp {
         let seed = self.agg_time_axis.seed(0.0, x_max);
         self.agg_time_axis.apply(ui.ctx(), "nginx_bps_plot");
 
-        let agg = &self.nginx_samples_view.as_ref().unwrap().agg;
+        let state = self.nginx_samples_view.as_mut().unwrap();
+        let agg = &state.agg;
         if agg.completions.is_empty() && agg.samples.is_empty() {
             return;
         }
@@ -102,7 +146,12 @@ impl EventExplorerApp {
             data_hi = data_lo + 1.0;
         }
         let [vx0, vx1] = seed_view_x(seed.0, seed.1, data_lo, data_hi);
-        let gbps = analysis::nginx_bytes_gbps_bins(agg, vx0, vx1, cursor.plot_bins);
+        let gbps = state
+            .gbps_bins
+            .get(vx0, vx1, cursor.plot_bins, || {
+                analysis::nginx_bytes_gbps_bins(agg, vx0, vx1, cursor.plot_bins)
+            })
+            .clone();
         if gbps.iter().all(|p| p[1] == 0.0) {
             return;
         }
@@ -140,7 +189,8 @@ impl EventExplorerApp {
         let seed = self.agg_time_axis.seed(0.0, x_max);
         self.agg_time_axis.apply(ui.ctx(), "http_latency_plot");
 
-        let agg = &self.nginx_samples_view.as_ref().unwrap().agg;
+        let state = self.nginx_samples_view.as_mut().unwrap();
+        let agg = &state.agg;
         if agg.latencies.is_empty() {
             return;
         }
@@ -150,29 +200,31 @@ impl EventExplorerApp {
             data_hi = data_lo + 1.0;
         }
         let [vx0, vx1] = seed_view_x(seed.0, seed.1, data_lo, data_hi);
-        let series = analysis::nginx_latency_mean_bins(agg, vx0, vx1, cursor.plot_bins);
+        let series = state
+            .latency_bins
+            .get(vx0, vx1, cursor.plot_bins, || {
+                analysis::nginx_latency_mean_bins(agg, vx0, vx1, cursor.plot_bins)
+            })
+            .clone();
         if series.iter().all(|s| s.data.iter().all(|p| p[1] == 0.0)) {
             return;
         }
-        let mut n_small = 0u64;
-        let mut sum_small = 0.0;
-        let mut n_rest = 0u64;
-        let mut sum_rest = 0.0;
-        for s in &agg.latencies {
-            if s.ts_s < vx0 || s.ts_s > vx1 {
-                continue;
-            }
-            let ms = s.latency_s * 1000.0;
-            if s.bytes_sent
-                .is_some_and(|b| b < analysis::NGINX_SMALL_RESP_BYTES)
-            {
-                n_small += 1;
-                sum_small += ms;
-            } else {
-                n_rest += 1;
-                sum_rest += ms;
-            }
-        }
+        let [(n_small, sum_small), (n_rest, sum_rest)] =
+            *state.latency_means.get(vx0, vx1, 0, || {
+                let mut means = [(0u64, 0.0f64); 2];
+                for s in &agg.latencies {
+                    if s.ts_s < vx0 || s.ts_s > vx1 {
+                        continue;
+                    }
+                    let small = s
+                        .bytes_sent
+                        .is_some_and(|b| b < analysis::NGINX_SMALL_RESP_BYTES);
+                    let m = &mut means[usize::from(!small)];
+                    m.0 += 1;
+                    m.1 += s.latency_s * 1000.0;
+                }
+                means
+            });
         let fmt_mean = |n: u64, sum: f64| {
             if n == 0 {
                 None

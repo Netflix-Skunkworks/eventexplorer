@@ -482,6 +482,49 @@ pub struct CpuUsagePanelStyle {
     pub y_axis_label_size: f32,
 }
 
+const TOP_PROCESSES_N: usize = 4;
+const TOOLTIP_PROCESSES_N: usize = 10;
+
+/// Full-capture bins behind a [`CpuUsagePanel`] at the default bucket
+/// count. `sync_bins` replaces them when the gear slider differs.
+#[derive(Clone)]
+pub(crate) struct CpuPanelBins {
+    cpu_bins: analysis::CpuUsageBins,
+    process_groups: Arc<analysis::ProcessGroups>,
+    process_bins: analysis::ProcessUsageBins,
+    kernel_user_bins: analysis::ProcessUsageBins,
+}
+
+impl CpuPanelBins {
+    pub(crate) fn compute(profile: &CpuProfile) -> Option<Self> {
+        if profile.samples.is_empty() {
+            return None;
+        }
+        let rates = &profile.rate_timeline();
+        let rated = profile.kernel.as_ref().and_then(|k| k.rated_freq_mhz());
+        let cpu_bins = analysis::compute_cpu_usage_bins(&profile.samples, STACK_BINS, rates, rated);
+        if cpu_bins.is_empty() {
+            return None;
+        }
+        let process_groups = Arc::new(analysis::ProcessGroups::new(profile));
+        let process_bins = analysis::compute_process_usage_bins_grouped(
+            &profile.samples,
+            &process_groups,
+            &cpu_bins,
+            TOP_PROCESSES_N,
+            TOOLTIP_PROCESSES_N,
+        );
+        let kernel_user_bins =
+            analysis::compute_kernel_user_usage_bins(&profile.samples, &cpu_bins);
+        Some(Self {
+            cpu_bins,
+            process_groups,
+            process_bins,
+            kernel_user_bins,
+        })
+    }
+}
+
 /// Unified "CPU Usage" plot: one [`CpuBusyStripView`] (Aggregate /
 /// Per-CPU) plus two [`TopProcessesStripView`]s (Per-Process, Kernel
 /// vs User — the latter fed two synthetic "Kernel"/"User" rows from
@@ -513,32 +556,28 @@ impl CpuUsagePanel {
     /// "% busy" on every host, so they're fixed here rather than in
     /// `style`.
     pub(crate) fn build(profile: &Arc<CpuProfile>, style: CpuUsagePanelStyle) -> Option<Self> {
-        if profile.samples.is_empty() {
-            return None;
-        }
-        // First paint uses the default bucket count. `sync_bins`
-        // replaces these bins when the gear slider differs.
-        const TOP_PROCESSES_N: usize = 4;
-        const TOOLTIP_PROCESSES_N: usize = 10;
+        Some(Self::from_bins(
+            CpuPanelBins::compute(profile)?,
+            profile,
+            style,
+        ))
+    }
 
-        let rates = &profile.rate_timeline();
-        let rated = profile.kernel.as_ref().and_then(|k| k.rated_freq_mhz());
-        let cpu_bins = analysis::compute_cpu_usage_bins(&profile.samples, STACK_BINS, rates, rated);
-        if cpu_bins.is_empty() {
-            return None;
-        }
+    /// Build a panel from bins another host already computed, so a
+    /// second view of the same capture skips the full sample scan.
+    pub(crate) fn from_bins(
+        bins: CpuPanelBins,
+        profile: &Arc<CpuProfile>,
+        style: CpuUsagePanelStyle,
+    ) -> Self {
+        let CpuPanelBins {
+            cpu_bins,
+            process_groups,
+            process_bins,
+            kernel_user_bins,
+        } = bins;
         let ncpus = cpu_bins.ncpus();
         let reference_freq_mhz = cpu_bins.reference_freq_mhz;
-        let process_groups = Arc::new(analysis::ProcessGroups::new(profile));
-        let process_bins = analysis::compute_process_usage_bins_grouped(
-            &profile.samples,
-            &process_groups,
-            &cpu_bins,
-            TOP_PROCESSES_N,
-            TOOLTIP_PROCESSES_N,
-        );
-        let kernel_user_bins =
-            analysis::compute_kernel_user_usage_bins(&profile.samples, &cpu_bins);
 
         let mut cpu_strip = CpuBusyStripView::new(cpu_bins, Arc::clone(profile), STACK_BINS);
         cpu_strip.plot_height = style.plot_height;
@@ -578,7 +617,7 @@ impl CpuUsagePanel {
         kernel_user_strip.is_kernel_user = true;
         kernel_user_strip.y_axis_label_size = style.y_axis_label_size;
 
-        Some(Self {
+        Self {
             mode: CpuStripMode::KernelUser,
             reference_freq_mhz,
             cpu_strip,
@@ -587,7 +626,7 @@ impl CpuUsagePanel {
             scale_by_freq: false,
             show_legends: true,
             fill_remaining: false,
-        })
+        }
     }
 
     pub(crate) fn set_plot_height(&mut self, h: f32) {

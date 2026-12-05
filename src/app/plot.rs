@@ -905,18 +905,25 @@ impl PlotViewState {
     /// Returns `self` so callers can chain the call onto
     /// [`Self::from_events`]. Idempotent: calling twice replaces
     /// the prior strips, dropping any in-progress drag state.
-    pub(crate) fn with_cpu_strips(mut self, profile: &Arc<CpuProfile>) -> Self {
-        self.cpu_panel = CpuUsagePanel::build(
-            profile,
-            CpuUsagePanelStyle {
-                plot_height: 110.0,
-                x_axis_title: Some("Time (seconds)".to_string()),
-                // Matches make_plot's/the Size-CDF axis's y-axis label
-                // size so the CPU strip's plot area lines up with the
-                // RTT/Rate/Send State/Sizes panels stacked below it.
-                y_axis_label_size: 14.0,
-            },
-        );
+    /// `bins` are the System tab's full-capture CPU bins when it has
+    /// them; otherwise the panel scans the profile itself.
+    pub(crate) fn with_cpu_strips(
+        mut self,
+        profile: &Arc<CpuProfile>,
+        bins: Option<&CpuPanelBins>,
+    ) -> Self {
+        let style = CpuUsagePanelStyle {
+            plot_height: 110.0,
+            x_axis_title: Some("Time (seconds)".to_string()),
+            // Matches make_plot's/the Size-CDF axis's y-axis label
+            // size so the CPU strip's plot area lines up with the
+            // RTT/Rate/Send State/Sizes panels stacked below it.
+            y_axis_label_size: 14.0,
+        };
+        self.cpu_panel = match bins {
+            Some(bins) => Some(CpuUsagePanel::from_bins(bins.clone(), profile, style)),
+            None => CpuUsagePanel::build(profile, style),
+        };
         self
     }
 

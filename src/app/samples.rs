@@ -2114,8 +2114,15 @@ impl EventExplorerApp {
         };
         let nginx_binned = self
             .nginx_samples_view
-            .as_ref()
-            .map(|s| analysis::nginx_status_bins(&s.agg, vx0, vx1, cursor.plot_bins))
+            .as_mut()
+            .map(|s| {
+                let agg = &s.agg;
+                s.status_bins
+                    .get(vx0, vx1, cursor.plot_bins, || {
+                        analysis::nginx_status_bins(agg, vx0, vx1, cursor.plot_bins)
+                    })
+                    .clone()
+            })
             .unwrap_or_default();
 
         let mut lines: Vec<PlotLine> = Vec::new();

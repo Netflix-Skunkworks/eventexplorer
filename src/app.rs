@@ -171,6 +171,7 @@ pub(crate) struct LoadedViews {
     pub(crate) interfaces_view: InterfacesViewState,
     pub(crate) ella_has_frame_timing: bool,
     pub(crate) ella_fanout_ids: Vec<u16>,
+    pub(crate) nginx_samples_view: Option<NginxSamplesViewState>,
 }
 
 impl LoadedViews {
@@ -178,6 +179,7 @@ impl LoadedViews {
         prog: &LoadProgress,
         ella: &EllaProfile,
         if_profile: &IfProfile,
+        nginx: &NginxProfile,
         t0_us: u64,
     ) -> Self {
         prog.set_status("Building Fanout views…");
@@ -189,6 +191,8 @@ impl LoadedViews {
             interfaces_view: InterfacesViewState::new(if_profile, t0_us),
             ella_has_frame_timing: ella.has_frame_timing(),
             ella_fanout_ids: ella.fanout_provider_ids(),
+            nginx_samples_view: (!nginx.is_empty())
+                .then(|| NginxSamplesViewState::new(analysis::build_nginx_agg(nginx, t0_us))),
         }
     }
 }

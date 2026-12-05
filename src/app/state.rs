@@ -426,7 +426,13 @@ async fn web_ingest(
     .with_nginx_profile(&nginx_profile, file_info.capture_start)
     .with_mem_series(&mem_series);
     yield_to_browser().await;
-    let views = LoadedViews::build(prog, &ella_profile, &if_profile, file_info.capture_start);
+    let views = LoadedViews::build(
+        prog,
+        &ella_profile,
+        &if_profile,
+        &nginx_profile,
+        file_info.capture_start,
+    );
     prog.store_permille(1000);
     prog.set_status("Done");
     Ok((
@@ -793,9 +799,10 @@ impl EventExplorerApp {
                             &prog,
                             &ella_profile,
                             &if_profile,
+                            &nginx_profile,
                             file_info.capture_start,
                         );
-                        log_ui_timing("load: Fanout views", stage);
+                        log_ui_timing("load: Fanout + nginx views", stage);
                         log_ui_timing("load: total", load_start);
                         prog.store_permille(1000);
                         prog.set_status("Done");
@@ -1505,7 +1512,12 @@ impl EventExplorerApp {
             .unwrap_or(0);
         self.open_sessions.push(
             PlotViewState::from_events(events, summary, aux, trace_t0_us)
-                .with_cpu_strips(&self.cpu_profile)
+                .with_cpu_strips(
+                    &self.cpu_profile,
+                    self.aggregate
+                        .as_ref()
+                        .and_then(|a| a.cpu_panel_bins.as_ref()),
+                )
                 .with_nginx_spans(&self.nginx_profile, session_id, trace_t0_us),
         );
         self.active_tab = Tab::Session(session_id);
@@ -2841,7 +2853,7 @@ impl EventExplorerApp {
                             aux.get(&top.session_id),
                             file_info.capture_start,
                         )
-                        .with_cpu_strips(&cpu_profile);
+                        .with_cpu_strips(&cpu_profile, aggregate.cpu_panel_bins.as_ref());
                         self.active_tab = Tab::Session(top.session_id);
                         self.open_sessions.push(plot_state);
                     }
@@ -2890,7 +2902,10 @@ impl EventExplorerApp {
                                         aux.get(&top.session_id),
                                         file_info.capture_start,
                                     )
-                                    .with_cpu_strips(&cpu_profile)
+                                    .with_cpu_strips(
+                                        &cpu_profile,
+                                        aggregate.cpu_panel_bins.as_ref(),
+                                    )
                                     .with_nginx_spans(
                                         &nginx_profile,
                                         top.session_id,
@@ -2937,7 +2952,7 @@ impl EventExplorerApp {
                     self.interfaces_view = Some(views.interfaces_view);
                     self.tcp_samples_view = None;
                     self.ella_samples_view = Some(views.ella_samples_view);
-                    self.nginx_samples_view = None;
+                    self.nginx_samples_view = views.nginx_samples_view;
                     self.open_ella_channels.clear();
                     #[cfg(not(target_arch = "wasm32"))]
                     self.source_path_rewrites.clear();

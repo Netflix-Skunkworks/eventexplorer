@@ -87,6 +87,8 @@ pub struct AggregateViewState {
     /// switched by its own gear menu). Populated by `with_cpu_strips`
     /// when the loaded capture has cpu-provider data.
     pub(crate) cpu_panel: Option<CpuUsagePanel>,
+    /// The bins `cpu_panel` was built from; session tabs reuse them.
+    pub(crate) cpu_panel_bins: Option<CpuPanelBins>,
 }
 
 pub fn make_cdf(sorted_values: &[f64]) -> Vec<[f64; 2]> {
@@ -312,14 +314,18 @@ impl AggregateViewState {
         // to match the shared no-"0" tick style used by the other
         // Aggregate panels.
         const AGG_CPU_STRIP_H: f32 = 150.0;
-        self.cpu_panel = CpuUsagePanel::build(
-            profile,
-            CpuUsagePanelStyle {
-                plot_height: AGG_CPU_STRIP_H,
-                x_axis_title: None,
-                y_axis_label_size: 12.0,
-            },
-        );
+        self.cpu_panel_bins = CpuPanelBins::compute(profile);
+        self.cpu_panel = self.cpu_panel_bins.clone().map(|bins| {
+            CpuUsagePanel::from_bins(
+                bins,
+                profile,
+                CpuUsagePanelStyle {
+                    plot_height: AGG_CPU_STRIP_H,
+                    x_axis_title: None,
+                    y_axis_label_size: 12.0,
+                },
+            )
+        });
         if let Some(panel) = self.cpu_panel.as_ref() {
             let bins = panel.cpu_bins();
             let last_us = bins
@@ -512,6 +518,7 @@ pub fn compute_aggregate(
         },
 
         cpu_panel: None,
+        cpu_panel_bins: None,
     }
 }
 
