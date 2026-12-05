@@ -746,17 +746,73 @@ pub fn parse_elogs(filepaths: &[String]) -> Result<ParsedCapture> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse_elogs_keeping(filepaths: &[String], keep: Keep) -> Result<ParsedCapture> {
     let progress = LoadProgress::new();
-    parse_elogs_inner(filepaths, &progress, keep)
+    parse_elogs_inner(filepaths, &progress, keep, false)
 }
 
-/// Progress-reporting counterpart to [`parse_elogs`]. Each file gets an
-/// equal slice of the bar and a `[i/n]` status prefix naming it.
+/// Progress-reporting counterpart to [`parse_elogs`]. Files are parsed
+/// in parallel (see [`parse_jobs`]); the bar counts finished files.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse_elogs_with_progress(
     filepaths: &[String],
     progress: &LoadProgress,
 ) -> Result<ParsedCapture> {
-    parse_elogs_inner(filepaths, progress, Keep::ALL)
+    parse_elogs_inner(filepaths, progress, Keep::ALL, true)
+}
+
+/// Half of the memory this process can still get: `MemAvailable`, capped
+/// by the cgroup's `memory.max` headroom when one is set. `None` when
+/// neither can be read (non-Linux).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn memory_budget() -> Option<usize> {
+    let avail = [mem_available(), cgroup_headroom()]
+        .into_iter()
+        .flatten()
+        .min()?;
+    Some(avail / 2)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn mem_available() -> Option<usize> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kib: usize = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kib * 1024)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cgroup_headroom() -> Option<usize> {
+    let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let rel = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let dir = std::path::Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/'));
+    let read = |name: &str| -> Option<usize> {
+        std::fs::read_to_string(dir.join(name))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    };
+    let max = read("memory.max")?;
+    let current = read("memory.current").unwrap_or(0);
+    Some(max.saturating_sub(current))
+}
+
+/// Files to parse at once: one per core, fewer when that many in-flight
+/// parses (each estimated at ten times the largest file's size on disk)
+/// would pass [`memory_budget`].
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_jobs(paths: &[&String]) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let largest = paths
+        .iter()
+        .filter_map(|p| std::fs::metadata(p.as_str()).ok())
+        .map(|m| m.len() as usize)
+        .max()
+        .unwrap_or(0);
+    let by_memory = match memory_budget() {
+        Some(budget) if largest > 0 => budget / largest.saturating_mul(10),
+        _ => cores,
+    };
+    by_memory.clamp(1, cores.min(paths.len()))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -764,6 +820,7 @@ fn parse_elogs_inner(
     filepaths: &[String],
     progress: &LoadProgress,
     keep: Keep,
+    parallel: bool,
 ) -> Result<ParsedCapture> {
     let mut unique: Vec<&String> = Vec::with_capacity(filepaths.len());
     for path in filepaths {
@@ -783,17 +840,44 @@ fn parse_elogs_inner(
     }
 
     // Merging keeps every file's kept parse result live at once, so the
-    // peak footprint is the whole set's kept parts plus one full file. Reserve the last
-    // tenth of the bar for the fold itself, which on a large set is
-    // minutes of sorting and rehashing, not an instant.
+    // peak footprint is the whole set's kept parts plus the files still
+    // parsing (one when serial). Reserve the last tenth of the bar for
+    // the fold itself, which on a large set is seconds of sorting and
+    // rehashing, not an instant.
     let n = unique.len() as u32;
-    let mut captures = Vec::with_capacity(unique.len());
-    for (i, path) in unique.iter().enumerate() {
-        let idx = i as u32;
-        progress.set_prefix(format!("[{}/{n}] ", idx + 1));
-        progress.set_window(idx * 900 / n, (idx + 1) * 900 / n);
-        captures.push(parse_path(path, progress, keep)?);
-    }
+    let jobs = if parallel { parse_jobs(&unique) } else { 1 };
+    let captures = if jobs > 1 {
+        use rayon::prelude::*;
+        let done = std::sync::atomic::AtomicU32::new(0);
+        progress.set_window(0, 1000);
+        progress.store_permille(0);
+        progress.set_status(format!("Parsing {n} files, {jobs} at a time…"));
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(jobs)
+            .build()
+            .map_err(std::io::Error::other)?;
+        pool.install(|| {
+            unique
+                .par_iter()
+                .map(|path| {
+                    let capture = parse_path(path, &LoadProgress::new(), keep);
+                    let k = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    progress.store_permille(k * 900 / n);
+                    progress.set_status(format!("Parsed {k}/{n} files…"));
+                    capture
+                })
+                .collect::<Result<Vec<_>>>()
+        })?
+    } else {
+        let mut captures = Vec::with_capacity(unique.len());
+        for (i, path) in unique.iter().enumerate() {
+            let idx = i as u32;
+            progress.set_prefix(format!("[{}/{n}] ", idx + 1));
+            progress.set_window(idx * 900 / n, (idx + 1) * 900 / n);
+            captures.push(parse_path(path, progress, keep)?);
+        }
+        captures
+    };
     progress.set_prefix("");
     progress.set_window(900, 1000);
     progress.store_permille(0);

@@ -229,34 +229,7 @@ pub fn parse_size(s: &str) -> Option<usize> {
 /// by the cgroup's `memory.max` headroom when one is set. `None` when
 /// neither can be read (non-Linux), which leaves the check off.
 pub fn default_budget() -> Option<usize> {
-    let avail = [mem_available(), cgroup_headroom()]
-        .into_iter()
-        .flatten()
-        .min()?;
-    Some(avail / 2)
-}
-
-fn mem_available() -> Option<usize> {
-    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
-    let kib: usize = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kib * 1024)
-}
-
-fn cgroup_headroom() -> Option<usize> {
-    let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    let rel = text.lines().find_map(|l| l.strip_prefix("0::"))?;
-    let dir = std::path::Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/'));
-    let read = |name: &str| -> Option<usize> {
-        std::fs::read_to_string(dir.join(name))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
-    };
-    let max = read("memory.max")?;
-    let current = read("memory.current").unwrap_or(0);
-    Some(max.saturating_sub(current))
+    crate::elog_parser::memory_budget()
 }
 
 /// Remove `--max-mem <SIZE>` / `--max-mem=<SIZE>` from `args` and install
