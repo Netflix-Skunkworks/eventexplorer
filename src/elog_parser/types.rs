@@ -1473,6 +1473,9 @@ pub enum NginxPayload {
         resp_5xx: u64,
         resp_other: u64,
         bytes_sent: u64,
+        /// Every other numeric schema field as `(index into
+        /// NginxProfile::sample_fields, value)`, in schema order.
+        extra: Vec<(u16, u64)>,
     },
     ConnStart {
         server_port: u16,
@@ -1516,6 +1519,8 @@ pub enum NginxPayload {
         upstream_session: u64,
         target_type: String,
         peer: String,
+        /// The (sub)request's path; set only on the fill session's copy.
+        uri: String,
     },
     UpstreamAttemptEnd {
         request: u32,
@@ -1528,6 +1533,8 @@ pub enum NginxPayload {
         header_ms: i32,
         elapsed_ms: u32,
         bytes_received: u64,
+        /// Upstream response headers; `None` on captures predating them.
+        response: Option<NginxUpstreamResponse>,
     },
     WorkerStall {
         stall_ms: u32,
@@ -1566,8 +1573,11 @@ pub enum NginxPayload {
 }
 
 /// `REQUEST_DONE` fields appended with the connection diagnostics events.
+/// Fields the capture's schema lacks read as 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NginxDoneDetail {
+    /// The schema has the outcome fields (`flags` … `upstream_tries`).
+    pub outcome: bool,
     /// `NGINX_DONE_*` bits.
     pub flags: u16,
     pub err_status: u16,
@@ -1619,23 +1629,44 @@ pub struct NginxCacheLookup {
     pub lock_wait_ms: u32,
 }
 
+/// Upstream response headers from `UPSTREAM_ATTEMPT_END` (or the older
+/// `UPSTREAM_HEADERS`). Times are unix seconds; -1 when absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NginxUpstreamResponse {
+    pub content_length: i64,
+    pub last_modified: i64,
+    pub date: i64,
+    pub encoder: String,
+}
+
 /// One upstream (fill) attempt, joined from START/END.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NginxUpstreamAttempt {
+    /// Main request id on the client connection.
+    pub request: u32,
     pub attempt: u16,
     pub subrequest: bool,
     pub peer: String,
     pub target_type: String,
     pub connect_rc: String,
-    /// The upstream socket's TCP EventLog session id (0 = unknown).
+    /// The upstream socket's TCP EventLog session id, which is also the
+    /// fill connection's nginx session (0 = unknown).
     pub upstream_session: u64,
+    /// Client connection session (0 = unknown).
+    pub client_session: u64,
+    /// (Sub)request path, from the fill session's copy of START.
+    pub uri: String,
+    pub local_port: u16,
+    pub dns_ms: i32,
     pub start_ts: u64,
     pub end_ts: Option<u64>,
     pub ft: u32,
     pub status: u16,
     pub connect_ms: i32,
     pub header_ms: i32,
+    pub elapsed_ms: u32,
     pub bytes_received: u64,
+    pub response: Option<NginxUpstreamResponse>,
 }
 
 pub const NGINX_DONE_TERMINATED: u16 = 0x01;
@@ -1651,6 +1682,8 @@ pub const NGINX_TLS_EARLY_DATA: u8 = 0x04;
 
 pub const NGINX_CONN_SSL: u8 = 0x01;
 pub const NGINX_CONN_PROXY_PROTOCOL: u8 = 0x02;
+/// An upstream fill connection (nginx is the client).
+pub const NGINX_CONN_UPSTREAM: u8 = 0x04;
 
 /// Top bit marks a non-connection nginx session (sample, worker).
 pub const NGINX_SPECIAL_SESSION: u64 = 1 << 63;
@@ -1788,6 +1821,15 @@ pub struct NginxConnInfo {
     pub busy_defers: u32,
     pub busy_defer_ms: u64,
     pub sendfile_errors: u32,
+    /// Attempts made on this connection when it is an upstream fill.
+    pub fill_attempts: Vec<NginxUpstreamAttempt>,
+}
+
+impl NginxConnInfo {
+    /// Upstream fill connection (UPSTREAM flag, or attempts logged on it).
+    pub fn is_upstream(&self) -> bool {
+        self.flags & NGINX_CONN_UPSTREAM != 0 || !self.fill_attempts.is_empty()
+    }
 }
 
 /// All `nginx` data from a capture. `is_empty()` gates the nginx System-tab
@@ -1797,6 +1839,12 @@ pub struct NginxProfile {
     pub requests: FxHashMap<(u16, u64, u32), NginxRequestInfo>,
     pub conns: FxHashMap<(u16, u64), NginxConnInfo>,
     pub events: Vec<NginxEvent>,
+    /// Names of the `NGINX_SAMPLE` counters beyond the status/bytes ones
+    /// (indexed by `NginxPayload::Sample::extra`).
+    pub sample_fields: Vec<String>,
+    /// Client session of the open attempt, keyed by
+    /// `(provider, fill session, request, subrequest, attempt)`.
+    pub upstream_links: FxHashMap<(u16, u64, u32, bool, u16), u64>,
 }
 
 impl NginxProfile {

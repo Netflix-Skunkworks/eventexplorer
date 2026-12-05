@@ -17,7 +17,9 @@
 mod support;
 
 use event_explorer::analysis::{
-    build_nginx_agg, build_nginx_diag_summary, nginx_diag_bins, nginx_session_spans, NginxDiagKind,
+    build_nginx_agg, build_nginx_diag_summary, build_nginx_request_list, build_nginx_upstream_list,
+    nginx_counter_group_bins, nginx_diag_bins, nginx_session_spans, NginxCounterGroup,
+    NginxCounterKind, NginxDiagKind,
 };
 use event_explorer::elog_parser::*;
 use support::*;
@@ -310,6 +312,267 @@ fn v2_diag_summary_and_series() {
     let span = spans.iter().find(|s| s.request == 1).unwrap();
     assert_eq!(
         span.detail(),
-        "cache MISS · 2 upstream tries · disk busy 8 ms · aio 20 ms · TIMEDOUT · 1 message"
+        "cache MISS · 2 upstream tries · fill 0x1234 · disk busy 8 ms · aio 20 ms · TIMEDOUT · 1 message"
     );
+}
+
+const FILL: u64 = 0xF111;
+
+/// NGINX_SAMPLE values 1..=24 in schema order.
+fn v3_sample(scale: u64) -> Vec<u8> {
+    let mut p = Packed::new();
+    for i in 1..=24u64 {
+        p = match i {
+            13 | 14 | 22 | 23 => p.u32((i * scale) as u32),
+            _ => p.u64(i * scale),
+        };
+    }
+    p.done()
+}
+
+/// One client request filled over an upstream connection, as the
+/// NCD-10222 integration build logs it.
+fn v3_events() -> Vec<NginxSchemaEvent> {
+    let attempt_start = |uri: &str| {
+        Packed::new()
+            .u32(1) // request
+            .u8(0) // subrequest
+            .u16(1) // attempt
+            .u8(2) // connect_rc AGAIN
+            .u16(40000)
+            .i32(3)
+            .u64(FILL)
+            .chars("peer", 16)
+            .chars("10.0.0.9:443", 64)
+            .varlen(uri)
+            .done()
+    };
+    vec![
+        (500, CONN, 200, Packed::new().u16(443).u8(1).done()),
+        (1_000, CONN, 0, request_start(1, "/live/s_1.cmfv")),
+        (1_100, CONN, 501, attempt_start("")),
+        (1_150, FILL, 200, Packed::new().u16(443).u8(0x05).done()),
+        (1_200, FILL, 501, attempt_start("/live/autofill/1/s_1.cmfv")),
+        (
+            1_300,
+            FILL,
+            502,
+            Packed::new()
+                .u32(1)
+                .u8(0)
+                .u16(1)
+                .u32(0)
+                .u16(200)
+                .i32(2)
+                .i32(150)
+                .u32(220)
+                .u64(79373)
+                .i64(78532)
+                .i64(1_795_895_997)
+                .i64(1_795_896_001)
+                .chars("tag:enc1", 48)
+                .done(),
+        ),
+        (
+            1_400,
+            CONN,
+            2,
+            Packed::new()
+                .u32(1)
+                .u16(200)
+                .u64(78532)
+                .u32(3)
+                .u32(8)
+                .u32(4)
+                .u32(20)
+                .u32(9)
+                .done(),
+        ),
+        (1_500, WORKER, 100, v3_sample(1)),
+        (2_500, WORKER, 100, v3_sample(2)),
+        (
+            1_600,
+            WORKER,
+            403,
+            Packed::new()
+                .i64(4096)
+                .u64(65536)
+                .u32(1200)
+                .u64(0x42)
+                .done(),
+        ),
+        (
+            1_700,
+            WORKER,
+            602,
+            Packed::new()
+                .u32(10)
+                .u32(20)
+                .u64(4096)
+                .i64(1)
+                .u8(0)
+                .chars("ocadb.cdb", 48)
+                .done(),
+        ),
+    ]
+}
+
+#[test]
+fn v3_schema_validates_cleanly() {
+    let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V3, &v3_events());
+    let (_, providers) = parse(&bytes);
+    let p = providers.iter().find(|p| p.name == "nginx").unwrap();
+    assert!(
+        p.schema_divergent_events.is_empty(),
+        "{:?}",
+        p.schema_divergent_events
+    );
+    assert!(p.schema_new_fields.is_empty(), "{:?}", p.schema_new_fields);
+}
+
+#[test]
+fn v3_upstream_attempt_joins_fill_session() {
+    let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V3, &v3_events());
+    let (nginx, _) = parse(&bytes);
+    assert_eq!(nginx.events.len(), v3_events().len());
+
+    // The fill session gets no request entry of its own.
+    assert_eq!(nginx.requests.len(), 1);
+    assert_eq!(build_nginx_request_list(&nginx, CAPTURE_START).len(), 1);
+
+    let req = &nginx.requests[&(NGINX_SCHEMA_PID, CONN, 1)];
+    let d = req.detail.expect("REQUEST_DONE detail");
+    assert!(!d.outcome);
+    assert_eq!((d.busy_events, d.busy_defer_ms), (3, 8));
+    assert_eq!((d.aio_reads, d.aio_wait_ms, d.aio_max_ms), (4, 20, 9));
+    assert_eq!(req.upstream.len(), 1);
+    let a = &req.upstream[0];
+    assert_eq!(a.peer, "10.0.0.9:443");
+    assert_eq!(a.upstream_session, FILL);
+    assert_eq!(a.client_session, CONN);
+    assert_eq!(a.uri, "/live/autofill/1/s_1.cmfv");
+    assert_eq!(
+        (a.status, a.connect_ms, a.header_ms, a.elapsed_ms),
+        (200, 2, 150, 220)
+    );
+    assert_eq!(a.bytes_received, 79373);
+    let resp = a.response.as_ref().expect("upstream response");
+    assert_eq!(resp.content_length, 78532);
+    assert_eq!(resp.encoder, "tag:enc1");
+
+    let fill = &nginx.conns[&(NGINX_SCHEMA_PID, FILL)];
+    assert!(fill.is_upstream());
+    assert_eq!(fill.flags, NGINX_CONN_SSL | NGINX_CONN_UPSTREAM);
+    assert_eq!(fill.fill_attempts.len(), 1);
+    assert_eq!(fill.fill_attempts[0].client_session, CONN);
+    assert!(fill.fill_attempts[0].end_ts.is_some());
+    assert!(!nginx.conns[&(NGINX_SCHEMA_PID, CONN)].is_upstream());
+
+    let rows = build_nginx_upstream_list(&nginx, CAPTURE_START);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].uri, "/live/autofill/1/s_1.cmfv");
+
+    let d = build_nginx_diag_summary(&nginx, CAPTURE_START);
+    assert_eq!((d.connections, d.upstream_conns), (1, 1));
+    assert_eq!(d.upstream_header_ms, Some((150, 150, 150)));
+
+    let spans = nginx_session_spans(&nginx, CONN, CAPTURE_START);
+    assert_eq!(
+        spans[0].detail(),
+        "1 upstream try · fill 0xf111 · disk busy 8 ms · aio 20 ms"
+    );
+}
+
+#[test]
+fn v3_worker_events_and_renumbered_aio() {
+    let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V3, &v3_events());
+    let (nginx, _) = parse(&bytes);
+    let aio = nginx
+        .events
+        .iter()
+        .find(|e| matches!(e.payload, NginxPayload::AioSyncFallback { .. }))
+        .expect("AIO_SYNC_FALLBACK at 403");
+    assert_eq!(aio.event_id, EVT_NGINX_AIO_SYNC_FALLBACK);
+    assert!(nginx.events.iter().any(|e| matches!(
+        &e.payload,
+        NginxPayload::DbReopen { failed: false, file, .. } if file == "ocadb.cdb"
+    )));
+    assert_eq!(
+        build_nginx_diag_summary(&nginx, CAPTURE_START).aio_sync_reads,
+        1
+    );
+}
+
+#[test]
+fn v3_sample_counters_plot_by_group() {
+    let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V3, &v3_events());
+    let (nginx, _) = parse(&bytes);
+    assert_eq!(nginx.sample_fields.len(), 17);
+    assert_eq!(nginx.sample_fields[0], "upstream_attempts");
+    assert_eq!(nginx.sample_fields[16], "kqueue_change_overflow");
+    let NginxPayload::Sample {
+        resp_2xx,
+        bytes_sent,
+        extra,
+        ..
+    } = &nginx
+        .events
+        .iter()
+        .find(|e| e.event_id == EVT_NGINX_SAMPLE)
+        .unwrap()
+        .payload
+    else {
+        unreachable!()
+    };
+    assert_eq!((*resp_2xx, *bytes_sent), (2, 7));
+    let named: Vec<(&str, u64)> = extra
+        .iter()
+        .map(|(i, v)| (nginx.sample_fields[*i as usize].as_str(), *v))
+        .collect();
+    assert_eq!(named[0], ("upstream_attempts", 8));
+    assert_eq!(named[5], ("upstream_connect_ms_max", 13));
+    assert_eq!(named[9], ("conns_open", 17));
+    assert_eq!(named[15], ("loop_max_ms", 23));
+
+    let agg = build_nginx_agg(&nginx, CAPTURE_START);
+    let kind = |n: &str| agg.counters.iter().find(|c| c.name == n).unwrap().kind;
+    assert_eq!(kind("upstream_attempts"), NginxCounterKind::Rate);
+    assert_eq!(kind("loop_max_ms"), NginxCounterKind::Max);
+    assert_eq!(kind("conns_open"), NginxCounterKind::Gauge);
+
+    // Two samples 1 ms apart in one 10 ms bin.
+    let label_set = |g| {
+        nginx_counter_group_bins(&agg, g, 0.0, 0.01, 1)
+            .into_iter()
+            .map(|s| (s.label, s.data[0][1]))
+            .collect::<Vec<_>>()
+    };
+    let up = label_set(NginxCounterGroup::Upstream);
+    assert_eq!(
+        up[0],
+        ("upstream_attempts".to_string(), (8.0 + 16.0) / 0.01)
+    );
+    assert_eq!(up.len(), 5);
+    let max = label_set(NginxCounterGroup::MaxLatency);
+    let loop_max = max.iter().find(|(l, _)| l == "loop_max_ms").unwrap();
+    assert_eq!(loop_max.1, 46.0);
+    assert_eq!(max.len(), 4);
+    let conns = label_set(NginxCounterGroup::ClientConns);
+    let names: Vec<&str> = conns.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(names, ["tls_handshakes", "tls_fails", "conn_accepts"]);
+    let workers = label_set(NginxCounterGroup::WorkerEvents);
+    let names: Vec<&str> = workers.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "sendfile_busy",
+            "sendfile_errors",
+            "aio_sync_fallbacks",
+            "kqueue_change_overflow"
+        ]
+    );
+    // One worker: the gauge holds its latest value.
+    let open = nginx_counter_group_bins(&agg, NginxCounterGroup::OpenConns, 0.0015, 0.0025, 1);
+    assert_eq!(open[0].label, "conns_open");
+    assert_eq!(open[0].data[0][1], 17.0);
 }

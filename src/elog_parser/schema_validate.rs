@@ -74,6 +74,14 @@ impl ExpectedField {
             required: true,
         }
     }
+    const fn optional_varlen(name: &'static str, offset: u16) -> Self {
+        ExpectedField {
+            name,
+            offset,
+            size: None,
+            required: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1034,9 +1042,17 @@ pub fn nginx_has_hardcoded_decoder(event_id: u32) -> bool {
             | EVT_NGINX_UPSTREAM_HEADERS
             | EVT_NGINX_WORKER_STALL
             | EVT_NGINX_AIO_SYNC_FALLBACK
+            | EVT_NGINX_AIO_SYNC_FALLBACK_V0
             | EVT_NGINX_DB_REOPEN
     )
 }
+
+const AIO_SYNC_FALLBACK_FIELDS: &[ExpectedField] = &[
+    ExpectedField::new("offset", 0, 8),
+    ExpectedField::new("size", 8, 8),
+    ExpectedField::new("read_us", 16, 4),
+    ExpectedField::new("dev", 20, 8),
+];
 
 // Alternatives for one event id are tried in order; list the newest
 // layout first so its extra fields don't read as undecoded.
@@ -1081,31 +1097,24 @@ pub static NGINX_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("content_length", 8, 8),
         ],
     },
+    // Appended fields are read by name; each build carries a subset.
     ExpectedEvent {
         event_id: EVT_NGINX_REQUEST_DONE,
         fields: &[
             ExpectedField::new("request", 0, 4),
             ExpectedField::new("status", 4, 2),
             ExpectedField::new("bytes_sent", 6, 8),
-            ExpectedField::new("flags", 14, 2),
-            ExpectedField::new("err_status", 16, 2),
-            ExpectedField::new("content_length", 18, 8),
-            ExpectedField::new("request_time_ms", 26, 4),
-            ExpectedField::new("cache_status", 30, 1),
-            ExpectedField::new("upstream_tries", 31, 1),
-            ExpectedField::new("busy_events", 32, 4),
-            ExpectedField::new("busy_defer_ms", 36, 4),
-            ExpectedField::new("aio_reads", 40, 4),
-            ExpectedField::new("aio_wait_ms", 44, 4),
-            ExpectedField::new("aio_max_ms", 48, 4),
-        ],
-    },
-    ExpectedEvent {
-        event_id: EVT_NGINX_REQUEST_DONE,
-        fields: &[
-            ExpectedField::new("request", 0, 4),
-            ExpectedField::new("status", 4, 2),
-            ExpectedField::new("bytes_sent", 8, 8),
+            ExpectedField::optional("flags", 14, 2),
+            ExpectedField::optional("err_status", 16, 2),
+            ExpectedField::optional("content_length", 18, 8),
+            ExpectedField::optional("request_time_ms", 26, 4),
+            ExpectedField::optional("cache_status", 30, 1),
+            ExpectedField::optional("upstream_tries", 31, 1),
+            ExpectedField::optional("busy_events", 32, 4),
+            ExpectedField::optional("busy_defer_ms", 36, 4),
+            ExpectedField::optional("aio_reads", 40, 4),
+            ExpectedField::optional("aio_wait_ms", 44, 4),
+            ExpectedField::optional("aio_max_ms", 48, 4),
         ],
     },
     ExpectedEvent {
@@ -1126,6 +1135,25 @@ pub static NGINX_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("resp_5xx", 32, 8),
             ExpectedField::new("resp_other", 40, 8),
             ExpectedField::new("bytes_sent", 48, 8),
+            // The rest are read generically (`sample_extra`); listed so
+            // they don't show as undecoded.
+            ExpectedField::optional("upstream_attempts", 56, 8),
+            ExpectedField::optional("upstream_new_conns", 64, 8),
+            ExpectedField::optional("upstream_ft_timeout_conn", 72, 8),
+            ExpectedField::optional("upstream_ft_timeout_recv", 80, 8),
+            ExpectedField::optional("upstream_ft_error", 88, 8),
+            ExpectedField::optional("upstream_connect_ms_max", 96, 4),
+            ExpectedField::optional("upstream_header_ms_max", 100, 4),
+            ExpectedField::optional("tls_handshakes", 104, 8),
+            ExpectedField::optional("tls_fails", 112, 8),
+            ExpectedField::optional("conns_open", 120, 8),
+            ExpectedField::optional("conn_accepts", 128, 8),
+            ExpectedField::optional("sendfile_busy", 136, 8),
+            ExpectedField::optional("sendfile_errors", 144, 8),
+            ExpectedField::optional("aio_sync_fallbacks", 152, 8),
+            ExpectedField::optional("aio_wait_ms_max", 160, 4),
+            ExpectedField::optional("loop_max_ms", 164, 4),
+            ExpectedField::optional("kqueue_change_overflow", 168, 8),
         ],
     },
     ExpectedEvent {
@@ -1213,8 +1241,12 @@ pub static NGINX_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("dns_ms", 10, 4),
             ExpectedField::new("upstream_session", 14, 8),
             ExpectedField::new("target_type", 22, 16),
-            ExpectedField::new("peer_len", 38, 2),
-            ExpectedField::varlen("peer", 40),
+            // `peer` is char[64] with a varlen `uri` after it, or (#5989
+            // drafts) a varlen `peer` with no `uri`.
+            ExpectedField::varlen("peer", 38),
+            ExpectedField::optional("peer_len", 38, 2),
+            ExpectedField::optional("uri_len", 102, 2),
+            ExpectedField::optional_varlen("uri", 104),
         ],
     },
     ExpectedEvent {
@@ -1229,6 +1261,10 @@ pub static NGINX_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("header_ms", 17, 4),
             ExpectedField::new("elapsed_ms", 21, 4),
             ExpectedField::new("bytes_received", 25, 8),
+            ExpectedField::optional("content_length", 33, 8),
+            ExpectedField::optional("last_modified", 41, 8),
+            ExpectedField::optional("date", 49, 8),
+            ExpectedField::optional("encoder", 57, 48),
         ],
     },
     ExpectedEvent {
@@ -1244,12 +1280,11 @@ pub static NGINX_EXPECTED: &[ExpectedEvent] = &[
     },
     ExpectedEvent {
         event_id: EVT_NGINX_AIO_SYNC_FALLBACK,
-        fields: &[
-            ExpectedField::new("offset", 0, 8),
-            ExpectedField::new("size", 8, 8),
-            ExpectedField::new("read_us", 16, 4),
-            ExpectedField::new("dev", 20, 8),
-        ],
+        fields: AIO_SYNC_FALLBACK_FIELDS,
+    },
+    ExpectedEvent {
+        event_id: EVT_NGINX_AIO_SYNC_FALLBACK_V0,
+        fields: AIO_SYNC_FALLBACK_FIELDS,
     },
     ExpectedEvent {
         event_id: EVT_NGINX_UPSTREAM_HEADERS,

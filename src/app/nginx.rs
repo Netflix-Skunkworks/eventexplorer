@@ -29,6 +29,8 @@ pub struct NginxSamplesViewState {
     latency_bins: BinCache<Vec<analysis::NginxNamedSeries>>,
     /// Small and large `(count, ms sum)` over the window.
     latency_means: BinCache<[(u64, f64); 2]>,
+    /// Per `NginxCounterGroup`, in `ALL` order.
+    counter_bins: [BinCache<Vec<analysis::NginxNamedSeries>>; 5],
 }
 
 impl NginxSamplesViewState {
@@ -41,6 +43,7 @@ impl NginxSamplesViewState {
             gbps_bins: BinCache::default(),
             latency_bins: BinCache::default(),
             latency_means: BinCache::default(),
+            counter_bins: Default::default(),
         }
     }
 }
@@ -273,6 +276,67 @@ impl EventExplorerApp {
 }
 
 impl EventExplorerApp {
+    /// One `NGINX_SAMPLE` counter group (upstream attempts, connections,
+    /// worker events, max latencies), one line per counter.
+    pub(crate) fn nginx_counter_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        cursor: &mut SysCursor,
+        id: PlotId,
+    ) {
+        let Some(group) = id.nginx_counter_group() else {
+            return;
+        };
+        if self.nginx_profile.sample_fields.is_empty() {
+            return;
+        }
+        self.ensure_nginx_samples_view(ui);
+        let x_max = self
+            .aggregate
+            .as_ref()
+            .map(|a| a.time_max.max(1.0))
+            .unwrap_or(1.0);
+        let seed = self.agg_time_axis.seed(0.0, x_max);
+        let slot = id.chrome_slot();
+        self.agg_time_axis.apply(ui.ctx(), slot);
+
+        let state = self.nginx_samples_view.as_mut().unwrap();
+        let agg = &state.agg;
+        let Some((data_lo, data_hi)) = analysis::nginx_counter_group_span(agg, group) else {
+            return;
+        };
+        let data_hi = data_hi.max(data_lo + 1.0);
+        let [vx0, vx1] = seed_view_x(seed.0, seed.1, data_lo, data_hi);
+        let series = state.counter_bins[group as usize]
+            .get(vx0, vx1, cursor.plot_bins, || {
+                analysis::nginx_counter_group_bins(agg, group, vx0, vx1, cursor.plot_bins)
+            })
+            .clone();
+        if series.is_empty() {
+            return;
+        }
+
+        ui.add_space(6.0);
+        ui.strong(RichText::new(group.label()).size(14.0));
+        // Colors follow schema order so a counter keeps its color as
+        // others enter and leave the window.
+        let lines: Vec<PlotLine> = series
+            .iter()
+            .map(|s| PlotLine {
+                name: s.label.clone(),
+                color: series_color(
+                    agg.counters
+                        .iter()
+                        .filter(|c| c.group == group)
+                        .position(|c| c.name == s.label)
+                        .unwrap_or(0),
+                ),
+                data: &s.data,
+            })
+            .collect();
+        draw_series_plot(ui, slot, group.unit(), cursor.panel_h, &lines, cursor, seed);
+    }
+
     /// nginx problem events/sec by kind (worker stalls, blocking aio
     /// reads, sendfile EBUSY/errors, open failures, TLS and upstream
     /// failures). Shown only when the capture has any.

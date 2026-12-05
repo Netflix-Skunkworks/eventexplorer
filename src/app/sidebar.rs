@@ -250,6 +250,17 @@ impl EventExplorerApp {
             | PlotId::FanoutRelayErrors => self.ella_fanout_row_has_data(id),
             PlotId::NginxBytes => !self.nginx_profile.is_empty(),
             PlotId::NginxDiag => self.nginx_has_diag,
+            PlotId::NginxUpstream
+            | PlotId::NginxClientConns
+            | PlotId::NginxOpenConns
+            | PlotId::NginxWorkerEvents
+            | PlotId::NginxMaxLatency => {
+                let group = id.nginx_counter_group();
+                self.nginx_profile
+                    .sample_fields
+                    .iter()
+                    .any(|n| Some(analysis::NginxCounterGroup::of(n)) == group)
+            }
             PlotId::OriginSegments => self.origin_segments.is_some(),
             PlotId::Stars => !self.stars_agg_samples.is_empty(),
             PlotId::HptsLateness | PlotId::HptsBatch => !self.hpts_wheel_events.is_empty(),

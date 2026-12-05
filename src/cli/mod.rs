@@ -112,6 +112,7 @@ fn print_usage() {
     eprintln!("  nginxevents [session] Dump nginx lifecycle events (all, or one session)");
     eprintln!("  nginxconns           List nginx connections (close reason, TLS, disk counters)");
     eprintln!("  nginxdiag            Summarize nginx TLS, cache, upstream, disk and stall events");
+    eprintln!("  nginxupstream        List nginx upstream (fill) attempts with their fill session");
     eprintln!("  mem                  Dump mem provider MEM_INFO and SYS_SAMPLE page states (GiB)");
     eprintln!("  upload [--cache NAME] [--note TEXT] [--open]  Upload the capture to");
     eprintln!("                       the site's share server (presigned PUT) and print a");
@@ -713,6 +714,7 @@ pub fn run() {
         }
         "nginxconns" => cmd_nginx_conns(&nginx_profile, file_info.capture_start),
         "nginxdiag" => cmd_nginx_diag(&nginx_profile, file_info.capture_start),
+        "nginxupstream" => cmd_nginx_upstream(&nginx_profile, file_info.capture_start),
         "mem" => cmd_mem(&schema.mem, file_info.capture_start),
         "starsagg" => cmd_stars_agg(&stars_agg_samples, file_info.capture_start),
         "starspace" => cmd_stars_pace(&stars_pace_samples, file_info.capture_start, &args[3..]),
@@ -821,10 +823,12 @@ fn keep_for(command: &str) -> Keep {
             ella_events: true,
             ..none
         },
-        "nginx" | "nginxstats" | "nginxevents" | "nginxconns" | "nginxdiag" => Keep {
-            nginx: true,
-            ..none
-        },
+        "nginx" | "nginxstats" | "nginxevents" | "nginxconns" | "nginxdiag" | "nginxupstream" => {
+            Keep {
+                nginx: true,
+                ..none
+            }
+        }
         "mem" => Keep { mem: true, ..none },
         "starsagg" => Keep {
             stars_agg: true,

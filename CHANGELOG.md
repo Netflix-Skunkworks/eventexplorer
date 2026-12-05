@@ -24,6 +24,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `PACER_STATS` (165), the origin pacer; `ellastats` prints a
   `PACER_STATS` table.
 
+- nginx NCD-10222 integration events: System-tab plots for the new
+  `NGINX_SAMPLE` counters (upstream attempts, max latency, client and
+  open connections, worker events), `elog_cli nginxupstream` (one row
+  per fill attempt with its client request and fill session), upstream
+  timing and sample-counter totals in `nginxdiag`, counter tables in
+  `nginxstats`, and the `UPSTREAM` connection flag.
+
+### Fixed
+
+- nginx: decode `AIO_SYNC_FALLBACK` at 403 (601 in older drafts; events
+  now match by schema name), the `UPSTREAM_ATTEMPT_START` layout with
+  `peer[64]` and `uri`, `UPSTREAM_ATTEMPT_END` response headers, and
+  `REQUEST_DONE` busy/aio fields without the outcome fields. Fill-session
+  copies of upstream events no longer show up as empty requests; they
+  join back to the client request.
+
 ### Changed
 
 - Faster GUI loads and tabs. The GUI parses the files of a rolled set

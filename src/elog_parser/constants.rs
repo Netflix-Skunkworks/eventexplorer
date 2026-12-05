@@ -754,6 +754,8 @@ pub const EVT_NGINX_TLS_HANDSHAKE_FAIL: u32 = 301;
 pub const EVT_NGINX_SENDFILE_BUSY_DEFER: u32 = 400;
 pub const EVT_NGINX_SENDFILE_ERROR: u32 = 401;
 pub const EVT_NGINX_FILE_OPEN_FAIL: u32 = 402;
+// Blocking read after aio_read() EAGAIN, on the worker session.
+pub const EVT_NGINX_AIO_SYNC_FALLBACK: u32 = 403;
 // Cache lookups and upstream (fill) attempts, tagged with the main request.
 pub const EVT_NGINX_CACHE_LOOKUP: u32 = 500;
 pub const EVT_NGINX_UPSTREAM_ATTEMPT_START: u32 = 501;
@@ -761,5 +763,6 @@ pub const EVT_NGINX_UPSTREAM_ATTEMPT_END: u32 = 502;
 pub const EVT_NGINX_UPSTREAM_HEADERS: u32 = 503;
 // Worker-wide events on the special worker session.
 pub const EVT_NGINX_WORKER_STALL: u32 = 600;
-pub const EVT_NGINX_AIO_SYNC_FALLBACK: u32 = 601;
+// AIO_SYNC_FALLBACK's id in ocafw #5989-era drafts.
+pub const EVT_NGINX_AIO_SYNC_FALLBACK_V0: u32 = 601;
 pub const EVT_NGINX_DB_REOPEN: u32 = 602;

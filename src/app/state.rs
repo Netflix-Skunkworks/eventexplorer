@@ -4219,6 +4219,9 @@ impl EventExplorerApp {
                 }
                 PlotId::NginxBytes => self.nginx_section(ui, &mut cursor),
                 PlotId::NginxDiag => self.nginx_diag_section(ui, &mut cursor),
+                id if id.nginx_counter_group().is_some() => {
+                    self.nginx_counter_section(ui, &mut cursor, id)
+                }
                 PlotId::OriginSegments => self.origin_segments_section(ui, &mut cursor),
                 PlotId::Stars => self.stars_agg_section(ui, &mut cursor),
                 PlotId::HptsLateness | PlotId::HptsBatch => {
@@ -5703,6 +5706,23 @@ impl EventExplorerApp {
                                             };
                                             if c.server_port != 0 {
                                                 row(ui, "Port", c.server_port.to_string());
+                                            }
+                                            if c.is_upstream() {
+                                                let peer = c
+                                                    .fill_attempts
+                                                    .iter()
+                                                    .rev()
+                                                    .find(|a| !a.peer.is_empty())
+                                                    .map(|a| a.peer.as_str())
+                                                    .unwrap_or("-");
+                                                row(
+                                                    ui,
+                                                    "Upstream fill",
+                                                    format!(
+                                                        "{peer}, {} attempts",
+                                                        c.fill_attempts.len()
+                                                    ),
+                                                );
                                             }
                                             if let Some(t) = &c.tls {
                                                 row(

@@ -141,7 +141,20 @@ pub fn cmd_nginx_diag(prof: &NginxProfile, capture_start: u64) {
         );
     }
     if d.upstream_attempts > 0 {
-        println!("  upstream attempts: {}", d.upstream_attempts);
+        println!(
+            "  upstream attempts: {} ({} fill connections)",
+            d.upstream_attempts, d.upstream_conns
+        );
+        for (label, v) in [
+            ("connect", d.upstream_connect_ms),
+            ("header", d.upstream_header_ms),
+            ("elapsed", d.upstream_elapsed_ms),
+        ] {
+            if let Some((p50, p90, max)) = v {
+                println!("  upstream {label} ms: p50 {p50}  p90 {p90}  max {max}");
+            }
+        }
+        print_counts("upstream status", &d.upstream_status);
     }
     print_counts("upstream attempt failures", &d.upstream_failures);
     print_counts("messages", &d.messages);
@@ -161,6 +174,20 @@ pub fn cmd_nginx_diag(prof: &NginxProfile, capture_start: u64) {
             d.aio_sync_read_us as f64 / 1000.0,
             d.aio_sync_read_us_max as f64 / 1000.0
         );
+    }
+
+    let agg = build_nginx_agg(prof, capture_start);
+    if !agg.counters.is_empty() {
+        println!();
+        println!("=== nginx sample counters (all workers) ===");
+        for c in &agg.counters {
+            let how = match c.kind {
+                NginxCounterKind::Rate => "total",
+                NginxCounterKind::Max => "max",
+                NginxCounterKind::Gauge => "peak",
+            };
+            println!("  {:>12}  {:<5} {}", c.summary(), how, c.name);
+        }
     }
 
     println!();
@@ -186,8 +213,18 @@ pub fn cmd_nginx_conns(prof: &NginxProfile, capture_start: u64) {
     };
     println!("=== nginx connections ({}) ===", conns.len());
     println!(
-        "{:>18} {:>10} {:>10} {:>5} {:<18} {:>5} {:>12} {:>8} {:>6} {:>6}  tls",
-        "session", "start_s", "end_s", "port", "close", "reqs", "bytes", "dur_ms", "busy", "sferr"
+        "{:>18} {:<8} {:>10} {:>10} {:>5} {:<18} {:>5} {:>12} {:>8} {:>6} {:>6}  tls",
+        "session",
+        "kind",
+        "start_s",
+        "end_s",
+        "port",
+        "close",
+        "reqs",
+        "bytes",
+        "dur_ms",
+        "busy",
+        "sferr"
     );
     for c in conns {
         let tls = match (&c.tls, &c.tls_fail) {
@@ -213,9 +250,19 @@ pub fn cmd_nginx_conns(prof: &NginxProfile, capture_start: u64) {
             (None, None) if c.flags & NGINX_CONN_SSL != 0 => "(ssl)".into(),
             (None, None) => "-".into(),
         };
+        let tls = match c.fill_attempts.iter().rev().find(|a| !a.peer.is_empty()) {
+            Some(a) => format!("{tls}  peer={} attempts={}", a.peer, c.fill_attempts.len()),
+            None if c.is_upstream() => format!("{tls}  attempts={}", c.fill_attempts.len()),
+            None => tls,
+        };
         println!(
-            "{:>18} {:>10} {:>10} {:>5} {:<18} {:>5} {:>12} {:>8} {:>6} {:>6}  {}",
+            "{:>18} {:<8} {:>10} {:>10} {:>5} {:<18} {:>5} {:>12} {:>8} {:>6} {:>6}  {}",
             format!("{:#x}", c.session_id),
+            if c.is_upstream() {
+                "upstream"
+            } else {
+                "client"
+            },
             rel(c.start_ts),
             rel(c.end_ts),
             if c.server_port == 0 {
@@ -278,6 +325,26 @@ pub fn cmd_nginx_stats(prof: &NginxProfile, capture_start: u64) {
             println!();
         }
     }
+    for group in NginxCounterGroup::ALL {
+        let series = nginx_counter_group_bins(&agg, group, vx0, vx1, crate::app::STACK_BINS);
+        if series.is_empty() {
+            continue;
+        }
+        println!();
+        println!("=== {} ({}) ===", group.label(), group.unit());
+        print!("{:>10}", "t(s)");
+        for s in &series {
+            print!("  {:>12}", s.label);
+        }
+        println!();
+        for i in 0..series[0].data.len() {
+            print!("{:>10.3}", series[0].data[i][0]);
+            for s in &series {
+                print!("  {:>12.1}", s.data[i][1]);
+            }
+            println!();
+        }
+    }
     let lat = nginx_latency_mean_bins(&agg, vx0, vx1, crate::app::STACK_BINS);
     if !lat.is_empty() {
         println!();
@@ -298,6 +365,91 @@ pub fn cmd_nginx_stats(prof: &NginxProfile, capture_start: u64) {
     }
 }
 
+/// One row per upstream (fill) attempt: client request, fill session,
+/// phase times, outcome and the path fetched.
+pub fn cmd_nginx_upstream(prof: &NginxProfile, capture_start: u64) {
+    let rows = build_nginx_upstream_list(prof, capture_start);
+    if rows.is_empty() {
+        println!("No nginx upstream attempts in this capture.");
+        return;
+    }
+    let ms = |v: i32| {
+        if v < 0 {
+            "-".to_string()
+        } else {
+            v.to_string()
+        }
+    };
+    println!("=== nginx upstream attempts ({}) ===", rows.len());
+    println!(
+        "{:>10} {:>18} {:>8} {:>3} {:>18} {:<22} {:<8} {:>6} {:>7} {:>8} {:>6} {:>10} {:<16} {:<24}  uri",
+        "start_s",
+        "client",
+        "request",
+        "try",
+        "fill",
+        "peer",
+        "connect",
+        "conn_ms",
+        "hdr_ms",
+        "total_ms",
+        "status",
+        "rx",
+        "ft",
+        "encoder"
+    );
+    for r in rows {
+        let a = &r.attempt;
+        let session = |s: u64| {
+            if s == 0 {
+                "-".to_string()
+            } else {
+                format!("{s:#x}")
+            }
+        };
+        let ft = nginx_upstream_ft_names(a.ft);
+        let done = a.end_ts.is_some();
+        println!(
+            "{:>10.3} {:>18} {:>8} {:>3} {:>18} {:<22} {:<8} {:>6} {:>7} {:>8} {:>6} {:>10} {:<16} {:<24}  {}",
+            r.start_s,
+            session(a.client_session),
+            a.request,
+            format!("{}{}", a.attempt, if a.subrequest { "s" } else { "" }),
+            session(a.upstream_session),
+            if a.peer.is_empty() { "-" } else { &a.peer },
+            if a.connect_rc.is_empty() {
+                "-"
+            } else {
+                &a.connect_rc
+            },
+            if done { ms(a.connect_ms) } else { "-".into() },
+            if done { ms(a.header_ms) } else { "-".into() },
+            if done {
+                a.elapsed_ms.to_string()
+            } else {
+                "open".into()
+            },
+            if done && a.status != 0 {
+                a.status.to_string()
+            } else {
+                "-".into()
+            },
+            if done {
+                a.bytes_received.to_string()
+            } else {
+                "-".into()
+            },
+            if ft.is_empty() { "-" } else { &ft },
+            a.response
+                .as_ref()
+                .map(|x| x.encoder.as_str())
+                .filter(|e| !e.is_empty())
+                .unwrap_or("-"),
+            r.uri,
+        );
+    }
+}
+
 /// Dump nginx lifecycle events, optionally filtered to one session.
 pub fn cmd_nginx_events(prof: &NginxProfile, capture_start: u64, session: Option<u64>) {
     if prof.events.is_empty() {
@@ -313,7 +465,7 @@ pub fn cmd_nginx_events(prof: &NginxProfile, capture_start: u64, session: Option
         }
         n += 1;
         let t = e.ts.saturating_sub(capture_start) as f64 / 1_000_000.0;
-        let detail = nginx_event_detail(&e.payload);
+        let detail = nginx_event_detail(&e.payload, &prof.sample_fields);
         println!(
             "{:>10.6}  {:#x}  {}  {}",
             t,
@@ -327,8 +479,24 @@ pub fn cmd_nginx_events(prof: &NginxProfile, capture_start: u64, session: Option
     }
 }
 
+/// `CONN_START` flags as `A|B`.
+fn conn_flag_names(flags: u8) -> String {
+    let mut f = Vec::new();
+    if flags & NGINX_CONN_SSL != 0 {
+        f.push("SSL");
+    }
+    if flags & NGINX_CONN_PROXY_PROTOCOL != 0 {
+        f.push("PROXY_PROTOCOL");
+    }
+    if flags & NGINX_CONN_UPSTREAM != 0 {
+        f.push("UPSTREAM");
+    }
+    f.join("|")
+}
+
 /// One-line `key=value` rendering of an nginx event payload.
-pub fn nginx_event_detail(p: &NginxPayload) -> String {
+/// `sample_fields` names the extra `NGINX_SAMPLE` counters.
+pub fn nginx_event_detail(p: &NginxPayload, sample_fields: &[String]) -> String {
     match p {
         NginxPayload::RequestStart {
             request,
@@ -357,19 +525,20 @@ pub fn nginx_event_detail(p: &NginxPayload) -> String {
         } => {
             let mut s = format!("request={request} status={status} bytes_sent={bytes_sent}");
             if let Some(d) = detail {
+                if d.outcome {
+                    s.push_str(&format!(
+                        " flags={} err_status={} content_length={} time={}ms cache={} tries={}",
+                        nginx_done_flag_names(d.flags),
+                        d.err_status,
+                        d.content_length,
+                        d.request_time_ms,
+                        nginx_cache_status_name(d.cache_status),
+                        d.upstream_tries,
+                    ));
+                }
                 s.push_str(&format!(
-                    " flags={} err_status={} content_length={} time={}ms cache={} tries={} busy={}/{}ms aio={}/{}ms/max {}ms",
-                    nginx_done_flag_names(d.flags),
-                    d.err_status,
-                    d.content_length,
-                    d.request_time_ms,
-                    nginx_cache_status_name(d.cache_status),
-                    d.upstream_tries,
-                    d.busy_events,
-                    d.busy_defer_ms,
-                    d.aio_reads,
-                    d.aio_wait_ms,
-                    d.aio_max_ms
+                    " busy={}/{}ms aio={}/{}ms/max {}ms",
+                    d.busy_events, d.busy_defer_ms, d.aio_reads, d.aio_wait_ms, d.aio_max_ms
                 ));
             }
             s
@@ -383,18 +552,22 @@ pub fn nginx_event_detail(p: &NginxPayload) -> String {
             resp_5xx,
             resp_other,
             bytes_sent,
-        } => format!(
-            "1xx={resp_1xx} 2xx={resp_2xx} 3xx={resp_3xx} 4xx={resp_4xx} 5xx={resp_5xx} other={resp_other} bytes_sent={bytes_sent}"
-        ),
+            extra,
+        } => {
+            let mut s = format!(
+                "1xx={resp_1xx} 2xx={resp_2xx} 3xx={resp_3xx} 4xx={resp_4xx} 5xx={resp_5xx} other={resp_other} bytes_sent={bytes_sent}"
+            );
+            for (idx, v) in extra {
+                let name = sample_fields
+                    .get(*idx as usize)
+                    .map(String::as_str)
+                    .unwrap_or("?");
+                s.push_str(&format!(" {name}={v}"));
+            }
+            s
+        }
         NginxPayload::ConnStart { server_port, flags } => {
-            let mut f = Vec::new();
-            if flags & NGINX_CONN_SSL != 0 {
-                f.push("SSL");
-            }
-            if flags & NGINX_CONN_PROXY_PROTOCOL != 0 {
-                f.push("PROXY_PROTOCOL");
-            }
-            format!("port={server_port} flags={}", f.join("|"))
+            format!("port={server_port} flags={}", conn_flag_names(*flags))
         }
         NginxPayload::ConnEnd {
             reason,
@@ -453,9 +626,16 @@ pub fn nginx_event_detail(p: &NginxPayload) -> String {
             upstream_session,
             target_type,
             peer,
-        } => format!(
-            "request={request} attempt={attempt} peer={peer} target={target_type} connect={connect_rc} lport={local_port} dns={dns_ms}ms tcp_session={upstream_session:#x} subrequest={subrequest}"
-        ),
+            uri,
+        } => {
+            let mut s = format!(
+                "request={request} attempt={attempt} peer={peer} target={target_type} connect={connect_rc} lport={local_port} dns={dns_ms}ms tcp_session={upstream_session:#x} subrequest={subrequest}"
+            );
+            if !uri.is_empty() {
+                s.push_str(&format!(" uri={uri}"));
+            }
+            s
+        }
         NginxPayload::UpstreamAttemptEnd {
             request,
             subrequest,
@@ -466,10 +646,20 @@ pub fn nginx_event_detail(p: &NginxPayload) -> String {
             header_ms,
             elapsed_ms,
             bytes_received,
-        } => format!(
-            "request={request} attempt={attempt} ft={} status={status} connect={connect_ms}ms header={header_ms}ms elapsed={elapsed_ms}ms rx={bytes_received} subrequest={subrequest}",
-            nginx_upstream_ft_names(*ft)
-        ),
+            response,
+        } => {
+            let mut s = format!(
+                "request={request} attempt={attempt} ft={} status={status} connect={connect_ms}ms header={header_ms}ms elapsed={elapsed_ms}ms rx={bytes_received} subrequest={subrequest}",
+                nginx_upstream_ft_names(*ft)
+            );
+            if let Some(r) = response {
+                s.push_str(&format!(
+                    " content_length={} last_modified={} date={} encoder={}",
+                    r.content_length, r.last_modified, r.date, r.encoder
+                ));
+            }
+            s
+        }
         NginxPayload::WorkerStall {
             stall_ms,
             file,
@@ -512,26 +702,9 @@ pub fn nginx_event_detail(p: &NginxPayload) -> String {
 
 /// Display name for an nginx event id.
 pub fn nginx_event_name(event_id: u32) -> &'static str {
-    match event_id {
-        EVT_NGINX_REQUEST_START => "REQUEST_START",
-        EVT_NGINX_RESPONSE_HEADERS => "RESPONSE_HEADERS",
-        EVT_NGINX_REQUEST_DONE => "REQUEST_DONE",
-        EVT_NGINX_REQUEST_MESSAGE => "REQUEST_MESSAGE",
-        EVT_NGINX_SAMPLE => "NGINX_SAMPLE",
-        EVT_NGINX_CONN_START => "CONN_START",
-        EVT_NGINX_CONN_END => "CONN_END",
-        EVT_NGINX_TLS_HANDSHAKE_DONE => "TLS_HANDSHAKE_DONE",
-        EVT_NGINX_TLS_HANDSHAKE_FAIL => "TLS_HANDSHAKE_FAIL",
-        EVT_NGINX_SENDFILE_BUSY_DEFER => "SENDFILE_BUSY_DEFER",
-        EVT_NGINX_SENDFILE_ERROR => "SENDFILE_ERROR",
-        EVT_NGINX_FILE_OPEN_FAIL => "FILE_OPEN_FAIL",
-        EVT_NGINX_CACHE_LOOKUP => "CACHE_LOOKUP",
-        EVT_NGINX_UPSTREAM_ATTEMPT_START => "UPSTREAM_ATTEMPT_START",
-        EVT_NGINX_UPSTREAM_ATTEMPT_END => "UPSTREAM_ATTEMPT_END",
-        EVT_NGINX_UPSTREAM_HEADERS => "UPSTREAM_HEADERS",
-        EVT_NGINX_WORKER_STALL => "WORKER_STALL",
-        EVT_NGINX_AIO_SYNC_FALLBACK => "AIO_SYNC_FALLBACK",
-        EVT_NGINX_DB_REOPEN => "DB_REOPEN",
-        _ => "UNKNOWN",
-    }
+    NGINX_EVENT_NAMES
+        .iter()
+        .find(|(id, _)| *id == event_id)
+        .map(|(_, name)| *name)
+        .unwrap_or("UNKNOWN")
 }

@@ -663,8 +663,32 @@ fn merge_nginx(dst: &mut NginxProfile, src: NginxProfile) {
     let NginxProfile {
         requests,
         conns,
-        events,
+        mut events,
+        sample_fields,
+        upstream_links,
     } = src;
+
+    // Re-index the later file's sample counters into `dst`'s names.
+    let remap: Vec<u16> = sample_fields
+        .into_iter()
+        .map(
+            |name| match dst.sample_fields.iter().position(|n| *n == name) {
+                Some(i) => i as u16,
+                None => {
+                    dst.sample_fields.push(name);
+                    (dst.sample_fields.len() - 1) as u16
+                }
+            },
+        )
+        .collect();
+    for e in &mut events {
+        if let NginxPayload::Sample { extra, .. } = &mut e.payload {
+            for (idx, _) in extra.iter_mut() {
+                *idx = remap.get(*idx as usize).copied().unwrap_or(*idx);
+            }
+        }
+    }
+    dst.upstream_links.extend(upstream_links);
 
     for (key, req) in requests {
         match dst.requests.get_mut(&key) {
@@ -748,26 +772,41 @@ fn merge_nginx_request(dst: &mut NginxRequestInfo, src: NginxRequestInfo) {
     if cache.is_some() {
         dst.cache = cache;
     }
-    for a in upstream {
-        // An attempt open at the roll finishes in the later file.
-        match dst
-            .upstream
-            .iter_mut()
-            .find(|d| d.attempt == a.attempt && d.subrequest == a.subrequest && d.end_ts.is_none())
-        {
+    merge_upstream_attempts(&mut dst.upstream, upstream);
+    if open_fail.is_some() {
+        dst.open_fail = open_fail;
+    }
+}
+
+/// An attempt open at the roll finishes in the later file.
+fn merge_upstream_attempts(dst: &mut Vec<NginxUpstreamAttempt>, src: Vec<NginxUpstreamAttempt>) {
+    for a in src {
+        match dst.iter_mut().find(|d| {
+            d.request == a.request
+                && d.attempt == a.attempt
+                && d.subrequest == a.subrequest
+                && d.end_ts.is_none()
+        }) {
             Some(d) if a.end_ts.is_some() => {
                 d.end_ts = a.end_ts;
                 d.ft = a.ft;
                 d.status = a.status;
                 d.connect_ms = a.connect_ms;
                 d.header_ms = a.header_ms;
+                d.elapsed_ms = a.elapsed_ms;
                 d.bytes_received = a.bytes_received;
+                if a.response.is_some() {
+                    d.response = a.response;
+                }
+                if d.uri.is_empty() {
+                    d.uri = a.uri;
+                }
+                if d.client_session == 0 {
+                    d.client_session = a.client_session;
+                }
             }
-            _ => dst.upstream.push(a),
+            _ => dst.push(a),
         }
-    }
-    if open_fail.is_some() {
-        dst.open_fail = open_fail;
     }
 }
 
@@ -790,6 +829,7 @@ fn merge_nginx_conn(dst: &mut NginxConnInfo, src: NginxConnInfo) {
         busy_defers,
         busy_defer_ms,
         sendfile_errors,
+        fill_attempts,
     } = src;
 
     dst.start_ts = match (dst.start_ts, start_ts) {
@@ -816,6 +856,7 @@ fn merge_nginx_conn(dst: &mut NginxConnInfo, src: NginxConnInfo) {
     dst.busy_defers += busy_defers;
     dst.busy_defer_ms += busy_defer_ms;
     dst.sendfile_errors += sendfile_errors;
+    merge_upstream_attempts(&mut dst.fill_attempts, fill_attempts);
 }
 
 fn merge_schema(dst: &mut SchemaCapture, src: SchemaCapture) {

@@ -406,6 +406,15 @@ are shown; the rest start hidden, in this catalog order:
   failures, blocking aio reads, worker stalls), the Time buckets count
   (default 250) over the visible window. Listed in the catalog only when the capture has any
   of those events (firmware with the nginx diagnostic events).
+- **nginx Upstream Attempts**, **nginx Max Latency**, **nginx Client
+  Connections**, **nginx Open Connections**, **nginx Worker Events** —
+  the `NGINX_SAMPLE` counters beyond status and bytes, summed over
+  workers, the Time buckets count over the visible window: counts as
+  per second (`upstream_*`, `tls_*`, `conn_accepts`, `sendfile_*`,
+  `aio_sync_fallbacks`, `kqueue_change_overflow`), `*_max` fields and
+  `loop_max_ms` as the bucket's max in ms, and `conns_open` as the
+  all-worker total. Listed when the capture's schema has counters for
+  that plot. Counters a newer firmware adds show up by name.
 - **HTTP Completion Bytes** — `REQUEST_DONE.bytes_sent` as Gb/s
   (same unit as Network TX/RX), the Time buckets count (default 250)
   over the visible window.
@@ -914,7 +923,10 @@ floating info panel on the right side of the window with:
 - **nginx connection** (only when the capture has nginx `CONN_*` / TLS
   events for this session) — port, TLS version / cipher / ALPN /
   handshake time and flags or the handshake failure, close reason,
-  request and byte counts, and sendfile deferral / error counts.
+  request and byte counts, and sendfile deferral / error counts. A
+  fill connection also shows its peer and attempt count. HTTP Requests
+  hovers name the fill session (`fill 0x…`) of a request's upstream
+  attempt.
 
 Click the ⓘ button again to dismiss the panel.
 

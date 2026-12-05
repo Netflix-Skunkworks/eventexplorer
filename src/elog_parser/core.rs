@@ -817,7 +817,9 @@ fn parse_elog_from(
                 ProviderKind::Cpu => cpu_has_hardcoded_decoder(event_id),
                 ProviderKind::Hpts => hpts_has_hardcoded_decoder(event_id),
                 ProviderKind::EllaRelay => ella_relay_has_hardcoded_decoder(event_id),
-                ProviderKind::Nginx => nginx_has_hardcoded_decoder(event_id),
+                ProviderKind::Nginx => {
+                    nginx_has_hardcoded_decoder(nginx_canonical_event_id(Some(schema), event_id))
+                }
                 ProviderKind::Symbols
                 | ProviderKind::Process
                 | ProviderKind::Machine
@@ -2280,28 +2282,11 @@ fn builtin_event_name(kind: ProviderKind, event_id: u32, split_schema: bool) -> 
             _ => "UNKNOWN",
         },
         ProviderKind::EllaRelay => ella_relay_event_name(event_id),
-        ProviderKind::Nginx => match event_id {
-            EVT_NGINX_REQUEST_START => "REQUEST_START",
-            EVT_NGINX_RESPONSE_HEADERS => "RESPONSE_HEADERS",
-            EVT_NGINX_REQUEST_DONE => "REQUEST_DONE",
-            EVT_NGINX_REQUEST_MESSAGE => "REQUEST_MESSAGE",
-            EVT_NGINX_SAMPLE => "NGINX_SAMPLE",
-            EVT_NGINX_CONN_START => "CONN_START",
-            EVT_NGINX_CONN_END => "CONN_END",
-            EVT_NGINX_TLS_HANDSHAKE_DONE => "TLS_HANDSHAKE_DONE",
-            EVT_NGINX_TLS_HANDSHAKE_FAIL => "TLS_HANDSHAKE_FAIL",
-            EVT_NGINX_SENDFILE_BUSY_DEFER => "SENDFILE_BUSY_DEFER",
-            EVT_NGINX_SENDFILE_ERROR => "SENDFILE_ERROR",
-            EVT_NGINX_FILE_OPEN_FAIL => "FILE_OPEN_FAIL",
-            EVT_NGINX_CACHE_LOOKUP => "CACHE_LOOKUP",
-            EVT_NGINX_UPSTREAM_ATTEMPT_START => "UPSTREAM_ATTEMPT_START",
-            EVT_NGINX_UPSTREAM_ATTEMPT_END => "UPSTREAM_ATTEMPT_END",
-            EVT_NGINX_UPSTREAM_HEADERS => "UPSTREAM_HEADERS",
-            EVT_NGINX_WORKER_STALL => "WORKER_STALL",
-            EVT_NGINX_AIO_SYNC_FALLBACK => "AIO_SYNC_FALLBACK",
-            EVT_NGINX_DB_REOPEN => "DB_REOPEN",
-            _ => "UNKNOWN",
-        },
+        ProviderKind::Nginx => NGINX_EVENT_NAMES
+            .iter()
+            .find(|(id, _)| *id == nginx_canonical_event_id(None, event_id))
+            .map(|(_, name)| *name)
+            .unwrap_or("UNKNOWN"),
         ProviderKind::Machine => match event_id {
             EVT_MACHINE_INFO => "MACHINE_INFO",
             EVT_MACHINE_METADATA_KV => "METADATA_KV",

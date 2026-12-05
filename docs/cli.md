@@ -139,6 +139,7 @@ don't count.
 | [`nginxevents`](#nginxevents-session) | Raw nginx lifecycle and diagnostic events. |
 | [`nginxconns`](#nginxconns) | nginx connections: close reason, TLS handshake, disk counters. |
 | [`nginxdiag`](#nginxdiag) | nginx problem summary: TLS, cache, upstream, disk and worker stalls. |
+| [`nginxupstream`](#nginxupstream) | nginx upstream (fill) attempts with their client request and fill session. |
 | [`origin`](#origin-segmentscsv-morecsv---raw) | Origin video segments ground truth bitrate alignment. |
 | [`generic`](#generic-provider) | Schema-decoded events with no hardcoded decoder. |
 | [`hptsevents`](#hptsevents-filter) | HPTS timing-wheel scheduler trace (version 2 captures). |
@@ -1150,7 +1151,10 @@ nginx diagnostic events.
 ## `nginxstats`
 
 Completion throughput (Gb/s of `REQUEST_DONE.bytes_sent`) and status
-mix in 250 bins over the capture.
+mix in 250 bins over the capture, then one table per `NGINX_SAMPLE`
+counter group (upstream attempts, client connections, open connections,
+worker events, max latency): counts as per-second rates, `*_max` fields
+as the bin's max, `conns_open` as the all-worker total.
 
 ## `nginxevents [session]`
 
@@ -1159,7 +1163,12 @@ session. Besides the request lifecycle this covers `CONN_START` /
 `CONN_END`, `TLS_HANDSHAKE_DONE` / `TLS_HANDSHAKE_FAIL`,
 `CACHE_LOOKUP`, `UPSTREAM_ATTEMPT_START` / `UPSTREAM_ATTEMPT_END`,
 `REQUEST_MESSAGE`, `SENDFILE_BUSY_DEFER`, `SENDFILE_ERROR`,
-`FILE_OPEN_FAIL`, `WORKER_STALL` and `AIO_SYNC_FALLBACK`. Worker-scoped
+`FILE_OPEN_FAIL`, `WORKER_STALL`, `AIO_SYNC_FALLBACK` and `DB_REOPEN`.
+`NGINX_SAMPLE` prints every counter the capture's schema carries as
+`name=value`. Each upstream attempt has a `UPSTREAM_ATTEMPT_START` on
+the client session (`tcp_session` names the fill session) and another
+on the fill session with the fetched `uri`; `UPSTREAM_ATTEMPT_END`
+lands on the fill session. Worker-scoped
 events (stalls, aio fallbacks) carry the special session id
 `0x8000000000000000 | tid`.
 
@@ -1175,7 +1184,9 @@ One row per nginx connection seen via `CONN_START`, `CONN_END` or a
 TLS event: port, close reason, request count, bytes, duration, sendfile
 EBUSY deferrals, sendfile errors, and the TLS outcome (version, cipher,
 ALPN, handshake ms and `REUSED` / `KTLS_TX` / `KTLS_RX`, or the
-handshake failure kind and errno).
+handshake failure kind and errno). `kind` is `upstream` for fill
+connections (`CONN_START` flag `UPSTREAM`), which also show the peer
+and the number of attempts made on them.
 
 ## `nginxdiag`
 
@@ -1184,7 +1195,20 @@ counts / latency percentiles / version mix / failure kinds, abnormal
 request completions, cache status mix and lock waits, upstream attempt
 failures (`ft` reasons), `REQUEST_MESSAGE` text counts, sendfile EBUSY
 deferrals and errors, file-open failures, blocking aio reads, and
-every `WORKER_STALL` with its source location.
+every `WORKER_STALL` with its source location. Client and fill
+connections are counted separately; the upstream section adds connect /
+header / elapsed percentiles and the upstream status mix, and a
+`sample counters` section rolls up every extra `NGINX_SAMPLE` counter
+(total, max, or peak all-worker total for `conns_open`).
+
+## `nginxupstream`
+
+One row per upstream attempt: start, client session, request, attempt
+(`s` suffix for a subrequest), fill session, peer, connect result,
+connect / header / total ms, upstream status, bytes received, `ft`
+failure bits, `X-Nflx-Live-Encoder`, and the fill path (the client
+request's URI when the fill session's copy wasn't logged). Attempts on
+a fill session that no client request claimed are listed too.
 
 ---
 

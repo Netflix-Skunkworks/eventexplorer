@@ -54,6 +54,106 @@ const CONNECT_RCS: &[&str] = &[
     "NO_STRIPING",
 ];
 
+/// Every nginx event this decoder knows, by its schema name.
+pub const NGINX_EVENT_NAMES: &[(u32, &str)] = &[
+    (EVT_NGINX_REQUEST_START, "REQUEST_START"),
+    (EVT_NGINX_RESPONSE_HEADERS, "RESPONSE_HEADERS"),
+    (EVT_NGINX_REQUEST_DONE, "REQUEST_DONE"),
+    (EVT_NGINX_REQUEST_MESSAGE, "REQUEST_MESSAGE"),
+    (EVT_NGINX_SAMPLE, "NGINX_SAMPLE"),
+    (EVT_NGINX_CONN_START, "CONN_START"),
+    (EVT_NGINX_CONN_END, "CONN_END"),
+    (EVT_NGINX_TLS_HANDSHAKE_DONE, "TLS_HANDSHAKE_DONE"),
+    (EVT_NGINX_TLS_HANDSHAKE_FAIL, "TLS_HANDSHAKE_FAIL"),
+    (EVT_NGINX_SENDFILE_BUSY_DEFER, "SENDFILE_BUSY_DEFER"),
+    (EVT_NGINX_SENDFILE_ERROR, "SENDFILE_ERROR"),
+    (EVT_NGINX_FILE_OPEN_FAIL, "FILE_OPEN_FAIL"),
+    (EVT_NGINX_AIO_SYNC_FALLBACK, "AIO_SYNC_FALLBACK"),
+    (EVT_NGINX_CACHE_LOOKUP, "CACHE_LOOKUP"),
+    (EVT_NGINX_UPSTREAM_ATTEMPT_START, "UPSTREAM_ATTEMPT_START"),
+    (EVT_NGINX_UPSTREAM_ATTEMPT_END, "UPSTREAM_ATTEMPT_END"),
+    (EVT_NGINX_UPSTREAM_HEADERS, "UPSTREAM_HEADERS"),
+    (EVT_NGINX_WORKER_STALL, "WORKER_STALL"),
+    (EVT_NGINX_DB_REOPEN, "DB_REOPEN"),
+];
+
+/// The id this decoder uses for `event_id`, matched by schema event name
+/// so a renumbered event (AIO_SYNC_FALLBACK 601 -> 403) still decodes.
+/// A schema event with a name this decoder doesn't know maps to
+/// `u32::MAX` and is skipped.
+pub fn nginx_canonical_event_id(schema: Option<&ProviderSchema>, event_id: u32) -> u32 {
+    match schema.and_then(|s| s.find_event(event_id)) {
+        Some(ev) => NGINX_EVENT_NAMES
+            .iter()
+            .find(|(_, name)| *name == ev.name)
+            .map(|(id, _)| *id)
+            .unwrap_or(u32::MAX),
+        None if event_id == EVT_NGINX_AIO_SYNC_FALLBACK_V0 => EVT_NGINX_AIO_SYNC_FALLBACK,
+        None => event_id,
+    }
+}
+
+const SAMPLE_BASE_FIELDS: &[&str] = &[
+    "resp_1xx",
+    "resp_2xx",
+    "resp_3xx",
+    "resp_4xx",
+    "resp_5xx",
+    "resp_other",
+    "bytes_sent",
+];
+
+/// `NGINX_SAMPLE` integer fields beyond [`SAMPLE_BASE_FIELDS`], in
+/// schema order, with names interned in `prof.sample_fields`.
+fn sample_extra(
+    prof: &mut NginxProfile,
+    schema: Option<&ProviderSchema>,
+    event_id: u32,
+    payload: &[u8],
+) -> Vec<(u16, u64)> {
+    let Some(schema) = schema else {
+        return Vec::new();
+    };
+    let Some(st) = schema
+        .find_event(event_id)
+        .and_then(|ev| schema.struct_for_event(ev))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for f in &st.fields {
+        let scalar = matches!(
+            f.type_,
+            DECODE_TYPE_U8
+                | DECODE_TYPE_U16
+                | DECODE_TYPE_U32
+                | DECODE_TYPE_U64
+                | DECODE_TYPE_I8
+                | DECODE_TYPE_I16
+                | DECODE_TYPE_I32
+                | DECODE_TYPE_I64
+        );
+        if !scalar
+            || f.flags & DECODE_FIELD_VARLEN != 0
+            || SAMPLE_BASE_FIELDS.contains(&f.name.as_str())
+        {
+            continue;
+        }
+        let Some(v) = schema.read_field_u64(event_id, &f.name, payload) else {
+            continue;
+        };
+        let idx = match prof.sample_fields.iter().position(|n| *n == f.name) {
+            Some(i) => i,
+            None => {
+                prof.sample_fields.push(f.name.clone());
+                prof.sample_fields.len() - 1
+            }
+        };
+        out.push((idx as u16, v));
+    }
+    out
+}
+
 /// Decode and ingest one `nginx` event into `prof`. Envelope `session_id`
 /// is the TCP connection (or a special worker/sample session); `request`
 /// in the payload is the HTTP/1 serial or HTTP/2 stream id.
@@ -74,7 +174,9 @@ pub fn ingest_nginx(
     size: usize,
     schema: Option<&ProviderSchema>,
 ) -> bool {
-    let r = PayloadReader::new(schema, event_id, data, off, size);
+    let raw_id = event_id;
+    let event_id = nginx_canonical_event_id(schema, raw_id);
+    let r = PayloadReader::new(schema, raw_id, data, off, size);
     let payload = match event_id {
         // request u32, pad, range_start i64, range_end i64,
         // method char[16], uri char[256] — 296 bytes.
@@ -97,7 +199,8 @@ pub fn ingest_nginx(
             request: r.u32("request", 0),
             status: r.u16("status", 4),
             bytes_sent: r.u64("bytes_sent", 8),
-            detail: r.has("flags").then(|| NginxDoneDetail {
+            detail: (r.has("flags") || r.has("busy_events")).then(|| NginxDoneDetail {
+                outcome: r.has("flags"),
                 flags: r.u16("flags", 14),
                 err_status: r.u16("err_status", 16),
                 content_length: r.i64("content_length", 18),
@@ -116,15 +219,20 @@ pub fn ingest_nginx(
             msg: r.text("msg", 6, 256),
         },
         // resp_1xx..resp_other u64 x6, bytes_sent u64 — 56 bytes.
-        EVT_NGINX_SAMPLE if r.typed() || size >= 56 => NginxPayload::Sample {
-            resp_1xx: r.u64("resp_1xx", 0),
-            resp_2xx: r.u64("resp_2xx", 8),
-            resp_3xx: r.u64("resp_3xx", 16),
-            resp_4xx: r.u64("resp_4xx", 24),
-            resp_5xx: r.u64("resp_5xx", 32),
-            resp_other: r.u64("resp_other", 40),
-            bytes_sent: r.u64("bytes_sent", 48),
-        },
+        EVT_NGINX_SAMPLE if r.typed() || size >= 56 => {
+            let end = off.saturating_add(size).min(data.len());
+            let extra = sample_extra(prof, schema, raw_id, data.get(off..end).unwrap_or(&[]));
+            NginxPayload::Sample {
+                resp_1xx: r.u64("resp_1xx", 0),
+                resp_2xx: r.u64("resp_2xx", 8),
+                resp_3xx: r.u64("resp_3xx", 16),
+                resp_4xx: r.u64("resp_4xx", 24),
+                resp_5xx: r.u64("resp_5xx", 32),
+                resp_other: r.u64("resp_other", 40),
+                bytes_sent: r.u64("bytes_sent", 48),
+                extra,
+            }
+        }
         EVT_NGINX_CONN_START if r.typed() || size >= 3 => NginxPayload::ConnStart {
             server_port: r.u16("server_port", 0),
             flags: r.u8("flags", 2),
@@ -194,6 +302,11 @@ pub fn ingest_nginx(
                 upstream_session: r.u64("upstream_session", 14),
                 target_type: r.cstr("target_type", 22, 16),
                 peer: r.text("peer", 40, 128),
+                uri: if r.has("uri") {
+                    r.text("uri", 0, 256)
+                } else {
+                    String::new()
+                },
             }
         }
         EVT_NGINX_UPSTREAM_ATTEMPT_END if r.typed() || size >= 33 => {
@@ -207,6 +320,12 @@ pub fn ingest_nginx(
                 header_ms: r.i32("header_ms", 17),
                 elapsed_ms: r.u32("elapsed_ms", 21),
                 bytes_received: r.u64("bytes_received", 25),
+                response: r.has("content_length").then(|| NginxUpstreamResponse {
+                    content_length: r.i64("content_length", 33),
+                    last_modified: r.i64("last_modified", 41),
+                    date: r.i64("date", 49),
+                    encoder: r.cstr("encoder", 57, 48),
+                }),
             }
         }
         EVT_NGINX_WORKER_STALL if r.typed() || size >= 172 => NginxPayload::WorkerStall {
@@ -243,7 +362,9 @@ pub fn ingest_nginx(
         },
         _ => return false,
     };
-    apply_to_request(prof, provider_id, session_id, ts, &payload);
+    if !apply_upstream(prof, provider_id, session_id, ts, &payload) {
+        apply_to_request(prof, provider_id, session_id, ts, &payload);
+    }
     apply_to_conn(prof, provider_id, session_id, ts, &payload);
     prof.events.push(NginxEvent {
         ts,
@@ -319,65 +440,226 @@ fn apply_to_request(
             syscall,
             ..
         } => entry.open_fail = Some((*status, *sys_errno, syscall.clone())),
-        NginxPayload::CacheLookup(c) => {
-            if !c.subrequest {
-                entry.cache = Some(c.clone());
-            }
-        }
-        NginxPayload::UpstreamAttemptStart {
-            subrequest,
-            attempt,
-            connect_rc,
-            upstream_session,
-            target_type,
-            peer,
-            ..
-        } => entry.upstream.push(NginxUpstreamAttempt {
-            attempt: *attempt,
-            subrequest: *subrequest,
-            peer: peer.clone(),
-            target_type: target_type.clone(),
-            connect_rc: connect_rc.clone(),
-            upstream_session: *upstream_session,
-            start_ts: ts,
+        NginxPayload::CacheLookup(c) if !c.subrequest => entry.cache = Some(c.clone()),
+        _ => {}
+    }
+}
+
+fn conn_entry(
+    conns: &mut FxHashMap<(u16, u64), NginxConnInfo>,
+    provider_id: u16,
+    session_id: u64,
+) -> &mut NginxConnInfo {
+    conns
+        .entry((provider_id, session_id))
+        .or_insert_with(|| NginxConnInfo {
+            provider_id,
+            session_id,
             ..Default::default()
-        }),
+        })
+}
+
+/// Latest attempt matching `(request, subrequest, attempt)`, pushing a
+/// stub when its START predates the capture.
+fn attempt_mut(
+    list: &mut Vec<NginxUpstreamAttempt>,
+    request: u32,
+    subrequest: bool,
+    attempt: u16,
+    ts: u64,
+) -> &mut NginxUpstreamAttempt {
+    let i = match list
+        .iter()
+        .rposition(|a| a.request == request && a.attempt == attempt && a.subrequest == subrequest)
+    {
+        Some(i) => i,
+        None => {
+            list.push(NginxUpstreamAttempt {
+                request,
+                attempt,
+                subrequest,
+                start_ts: ts,
+                ..Default::default()
+            });
+            list.len() - 1
+        }
+    };
+    &mut list[i]
+}
+
+/// Fold an END / UPSTREAM_HEADERS into an attempt.
+fn apply_attempt_update(a: &mut NginxUpstreamAttempt, ts: u64, payload: &NginxPayload) {
+    match payload {
         NginxPayload::UpstreamAttemptEnd {
-            subrequest,
-            attempt,
             ft,
             status,
             connect_ms,
             header_ms,
+            elapsed_ms,
             bytes_received,
+            response,
             ..
         } => {
-            let a = match entry
-                .upstream
-                .iter()
-                .rposition(|a| a.attempt == *attempt && a.subrequest == *subrequest)
-            {
-                Some(i) => &mut entry.upstream[i],
-                None => {
-                    // START predates the capture.
-                    entry.upstream.push(NginxUpstreamAttempt {
-                        attempt: *attempt,
-                        subrequest: *subrequest,
-                        start_ts: ts,
-                        ..Default::default()
-                    });
-                    entry.upstream.last_mut().unwrap()
-                }
-            };
             a.end_ts = Some(ts);
             a.ft = *ft;
             a.status = *status;
             a.connect_ms = *connect_ms;
             a.header_ms = *header_ms;
+            a.elapsed_ms = *elapsed_ms;
             a.bytes_received = *bytes_received;
+            if response.is_some() {
+                a.response = response.clone();
+            }
+        }
+        NginxPayload::UpstreamHeaders {
+            status,
+            content_length,
+            last_modified,
+            date,
+            encoder,
+            ..
+        } => {
+            a.status = *status;
+            a.response = Some(NginxUpstreamResponse {
+                content_length: *content_length,
+                last_modified: *last_modified,
+                date: *date,
+                encoder: encoder.clone(),
+            });
         }
         _ => {}
     }
+}
+
+/// Upstream attempt events. The client connection's copy of START links
+/// to the fill session (`upstream_session`); the fill session's copy
+/// (`upstream_session == session_id`) and END land on the fill
+/// connection and are joined back to the client request through
+/// `prof.upstream_links`, so the fill session gets no request entry.
+/// Returns false for non-upstream payloads.
+fn apply_upstream(
+    prof: &mut NginxProfile,
+    provider_id: u16,
+    session_id: u64,
+    ts: u64,
+    payload: &NginxPayload,
+) -> bool {
+    let (request, subrequest, attempt) = match payload {
+        NginxPayload::UpstreamAttemptStart {
+            request,
+            subrequest,
+            attempt,
+            ..
+        }
+        | NginxPayload::UpstreamAttemptEnd {
+            request,
+            subrequest,
+            attempt,
+            ..
+        }
+        | NginxPayload::UpstreamHeaders {
+            request,
+            subrequest,
+            attempt,
+            ..
+        } => (*request, *subrequest, *attempt),
+        _ => return false,
+    };
+    let link_key = (provider_id, session_id, request, subrequest, attempt);
+    if let NginxPayload::UpstreamAttemptStart {
+        connect_rc,
+        local_port,
+        dns_ms,
+        upstream_session,
+        target_type,
+        peer,
+        uri,
+        ..
+    } = payload
+    {
+        let a = NginxUpstreamAttempt {
+            request,
+            attempt,
+            subrequest,
+            peer: peer.clone(),
+            target_type: target_type.clone(),
+            connect_rc: connect_rc.clone(),
+            upstream_session: *upstream_session,
+            uri: uri.clone(),
+            local_port: *local_port,
+            dns_ms: *dns_ms,
+            start_ts: ts,
+            ..Default::default()
+        };
+        if *upstream_session != 0 && *upstream_session == session_id {
+            let client = prof.upstream_links.get(&link_key).copied().unwrap_or(0);
+            if let Some(req) = prof.requests.get_mut(&(provider_id, client, request)) {
+                if let Some(ca) = req.upstream.iter_mut().rev().find(|a| {
+                    a.attempt == attempt && a.subrequest == subrequest && a.uri.is_empty()
+                }) {
+                    ca.uri = uri.clone();
+                }
+            }
+            conn_entry(&mut prof.conns, provider_id, session_id)
+                .fill_attempts
+                .push(NginxUpstreamAttempt {
+                    client_session: client,
+                    ..a
+                });
+            return true;
+        }
+        if *upstream_session != 0 {
+            prof.upstream_links.insert(
+                (provider_id, *upstream_session, request, subrequest, attempt),
+                session_id,
+            );
+        }
+        let entry = prof
+            .requests
+            .entry((provider_id, session_id, request))
+            .or_insert_with(|| NginxRequestInfo::new(provider_id, session_id, request, ts));
+        entry.event_count += 1;
+        entry.upstream.push(NginxUpstreamAttempt {
+            client_session: session_id,
+            ..a
+        });
+        return true;
+    }
+
+    let on_fill = prof
+        .conns
+        .get(&(provider_id, session_id))
+        .is_some_and(|c| c.is_upstream());
+    if !on_fill {
+        let entry = prof
+            .requests
+            .entry((provider_id, session_id, request))
+            .or_insert_with(|| NginxRequestInfo::new(provider_id, session_id, request, ts));
+        entry.event_count += 1;
+        let a = attempt_mut(&mut entry.upstream, request, subrequest, attempt, ts);
+        a.client_session = session_id;
+        apply_attempt_update(a, ts, payload);
+        return true;
+    }
+    let is_end = matches!(payload, NginxPayload::UpstreamAttemptEnd { .. });
+    let client = if is_end {
+        prof.upstream_links.remove(&link_key)
+    } else {
+        prof.upstream_links.get(&link_key).copied()
+    };
+    let c = conn_entry(&mut prof.conns, provider_id, session_id);
+    let fa = attempt_mut(&mut c.fill_attempts, request, subrequest, attempt, ts);
+    apply_attempt_update(fa, ts, payload);
+    let client = client.or((fa.client_session != 0).then_some(fa.client_session));
+    if let Some(client) = client {
+        fa.client_session = client;
+        if let Some(req) = prof.requests.get_mut(&(provider_id, client, request)) {
+            req.event_count += 1;
+            let a = attempt_mut(&mut req.upstream, request, subrequest, attempt, ts);
+            apply_attempt_update(a, ts, payload);
+        }
+    }
+    true
 }
 
 fn apply_to_conn(
@@ -390,14 +672,7 @@ fn apply_to_conn(
     if !payload.is_conn_event() {
         return;
     }
-    let c = prof
-        .conns
-        .entry((provider_id, session_id))
-        .or_insert_with(|| NginxConnInfo {
-            provider_id,
-            session_id,
-            ..Default::default()
-        });
+    let c = conn_entry(&mut prof.conns, provider_id, session_id);
     match payload {
         NginxPayload::ConnStart { server_port, flags } => {
             // Replays (enable, dump_state) repeat CONN_START; keep the first.
