@@ -155,17 +155,43 @@ fn merge_into(dst: &mut ParsedCapture, src: ParsedCapture) -> Result<()> {
     ) = dst;
 
     merge_providers(d_providers, s_providers)?;
-    merge_sessions(d_sessions, s_sessions);
-    append_by_ts(d_agg, s_agg, |s| s.ts);
-    append_by_ts(d_pace, s_pace, |s| s.ts);
-    merge_cpu(d_cpu, s_cpu);
-    merge_if(d_if, s_if);
-    merge_tcp_samples(d_tcp, s_tcp);
-    merge_ella(d_ella, s_ella);
-    merge_nginx(d_nginx, s_nginx);
+    // The profiles are independent, so the big ones merge in parallel.
+    join(
+        || {
+            merge_sessions(d_sessions, s_sessions);
+            append_by_ts(d_agg, s_agg, |s| s.ts);
+            append_by_ts(d_pace, s_pace, |s| s.ts);
+        },
+        || {
+            join(
+                || merge_cpu(d_cpu, s_cpu),
+                || {
+                    join(
+                        || merge_ella(d_ella, s_ella),
+                        || {
+                            merge_if(d_if, s_if);
+                            merge_tcp_samples(d_tcp, s_tcp);
+                            merge_nginx(d_nginx, s_nginx);
+                        },
+                    )
+                },
+            )
+        },
+    );
     merge_schema(d_schema, s_schema);
     merge_file_info(d_info, s_info);
     Ok(())
+}
+
+/// [`rayon::join`] on native targets; `a` then `b` on wasm.
+fn join(a: impl FnOnce() + Send, b: impl FnOnce() + Send) {
+    #[cfg(not(target_arch = "wasm32"))]
+    rayon::join(a, b);
+    #[cfg(target_arch = "wasm32")]
+    {
+        a();
+        b();
+    }
 }
 
 /// Append `src` onto `dst`, both already in timestamp order. Ordering
@@ -176,10 +202,22 @@ fn append_by_ts<T>(dst: &mut Vec<T>, src: Vec<T>, ts: impl Fn(&T) -> u64) {
         (Some(last), Some(first)) => ts(first) < ts(last),
         _ => false,
     };
-    dst.extend(src);
-    if interleaved {
-        dst.sort_by_key(|e| ts(e));
+    if !interleaved {
+        dst.extend(src);
+        return;
     }
+    // When `dst` is already in order, only its stretch past `src`'s
+    // earliest event can move, and sorting that tail gives the same result
+    // as the stable full sort.
+    let dst_sorted = dst.windows(2).all(|w| ts(&w[0]) <= ts(&w[1]));
+    let src_min = src.iter().map(&ts).min().unwrap_or(u64::MAX);
+    let split = if dst_sorted {
+        dst.partition_point(|e| ts(e) <= src_min)
+    } else {
+        0
+    };
+    dst.extend(src);
+    dst[split..].sort_by_key(|e| ts(e));
 }
 
 /// A connection that spans a roll boundary keeps its kernel session id,
