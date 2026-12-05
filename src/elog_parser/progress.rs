@@ -15,6 +15,13 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// True when `EVENT_EXPLORER_TIMING` is set. Load stages and slow GUI
+/// frames then print their durations to stderr.
+pub fn timing_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("EVENT_EXPLORER_TIMING").is_some())
+}
+
 // ---------------------------------------------------------------------------
 // Load progress (permille + status text)
 // ---------------------------------------------------------------------------

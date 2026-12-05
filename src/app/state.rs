@@ -737,6 +737,7 @@ impl EventExplorerApp {
         let filter_low_events = self.filter_low_events;
 
         std::thread::spawn(move || {
+            let load_start = Instant::now();
             let result = elog_parser::parse_elogs_with_progress(&path_strs, &prog)
                 .map(
                     |(
@@ -752,6 +753,8 @@ impl EventExplorerApp {
                         providers,
                         schema,
                     )| {
+                        log_ui_timing("load: parse + merge", load_start);
+                        let stage = Instant::now();
                         prog.set_status("Computing session summaries…");
                         let mut summaries = analysis::session_summaries(&sessions);
                         analysis::merge_nginx_session_summaries(
@@ -759,8 +762,11 @@ impl EventExplorerApp {
                             &sessions,
                             &nginx_profile,
                         );
+                        log_ui_timing("load: session summaries", stage);
+                        let stage = Instant::now();
                         prog.set_status("Building plot data…");
                         let aux = analysis::retain_plot_events(&mut sessions);
+                        log_ui_timing("load: retain plot events", stage);
                         // Arc'd here (not on the UI thread) so the CPU
                         // strip's zoom-rebin can share it without cloning
                         // the sample vector.
@@ -768,6 +774,7 @@ impl EventExplorerApp {
                         let mem_series =
                             analysis::build_mem_series(&schema.mem, file_info.capture_start);
                         prog.set_status("Building aggregate view…");
+                        let stage = Instant::now();
                         let aggregate = compute_aggregate(
                             &summaries,
                             &stars_agg_samples,
@@ -780,12 +787,16 @@ impl EventExplorerApp {
                         .with_ella_profile(&ella_profile, file_info.capture_start)
                         .with_nginx_profile(&nginx_profile, file_info.capture_start)
                         .with_mem_series(&mem_series);
+                        log_ui_timing("load: aggregate view", stage);
+                        let stage = Instant::now();
                         let views = LoadedViews::build(
                             &prog,
                             &ella_profile,
                             &if_profile,
                             file_info.capture_start,
                         );
+                        log_ui_timing("load: Fanout views", stage);
+                        log_ui_timing("load: total", load_start);
                         prog.store_permille(1000);
                         prog.set_status("Done");
                         (

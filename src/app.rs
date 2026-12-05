@@ -65,6 +65,8 @@ pub(crate) use origin::*;
 // they are declared without a glob re-export.
 mod state;
 use state::{PackFetchJob, SymbolPackProgress};
+#[cfg(test)]
+mod bench;
 mod update;
 
 pub(crate) use eframe::egui;
@@ -193,8 +195,7 @@ impl LoadedViews {
 
 /// `EVENT_EXPLORER_TIMING=1` logs slow UI-thread phases to stderr.
 pub(crate) fn log_ui_timing(what: &str, start: Instant) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("EVENT_EXPLORER_TIMING").is_some()) {
+    if elog_parser::timing_enabled() {
         eprintln!(
             "[timing] {what}: {:.1} ms",
             start.elapsed().as_secs_f64() * 1e3

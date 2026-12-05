@@ -193,6 +193,24 @@ impl eframe::App for EventExplorerApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.frame_ui(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(state) = &self.current_window_state {
+                save_window_state(state);
+            }
+            save_processes_preferences(&self.processes_preferences);
+        }
+    }
+}
+
+impl EventExplorerApp {
+    /// One GUI frame. `update` forwards here so the headless benchmark
+    /// can drive frames without an `eframe::Frame`.
+    pub(crate) fn frame_ui(&mut self, ctx: &egui::Context) {
         let _slow_frame = SlowFrameGuard(Instant::now());
         // Fast shutdown. When the user hits the window's close button, the
         // default path lets eframe drop the app, which frees the (potentially
@@ -829,16 +847,6 @@ impl eframe::App for EventExplorerApp {
             not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
         ))]
         self.finish_unix_text_selection(ctx);
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if let Some(state) = &self.current_window_state {
-                save_window_state(state);
-            }
-            save_processes_preferences(&self.processes_preferences);
-        }
     }
 }
 

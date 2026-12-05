@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `EVENT_EXPLORER_TIMING=1` now times each load stage (per-file open and
+  parse, merge, summaries, aggregate and Fanout views), and a headless
+  GUI benchmark (`bench::gui_bench`) times opening a capture and each tab.
+  See [Measure performance](docs/architecture.md#measure-performance).
+
 - `elog_cli` heap budget: it exits with status 3 and a message instead
   of growing past half of available memory (capped by the cgroup's
   `memory.max`). Set it with `--max-mem <SIZE>` or `ELOG_CLI_MAX_MEM`;

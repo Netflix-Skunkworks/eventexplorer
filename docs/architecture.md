@@ -1080,6 +1080,28 @@ subcommand and the key analysis compute functions (committed under
 snapshots with `UPDATE_GOLDEN=1 cargo test` after an *intended* output
 change — never blindly re-baseline an unexpected diff.
 
+### Measure performance
+
+`EVENT_EXPLORER_TIMING=1` prints load-stage durations to stderr from the
+GUI and `elog_cli`: per-file open (gzip) and parse, merge, session
+summaries, aggregate view, Fanout views, total, plus any GUI frame of
+50 ms or more.
+
+`src/app/bench.rs` is a headless GUI benchmark. It drives the real
+frame loop (`EventExplorerApp::frame_ui` plus tessellation, no GPU) over
+a capture: open, System tab (first frame, steady, hover, zoom/pan),
+session list, the largest session, the largest Fanout channel, Flame,
+Processes, and Events, with peak RSS on Linux. It is `#[ignore]`d, so
+`cargo test` skips it:
+
+```bash
+EVENT_EXPLORER_BENCH=part0.elog.gz:part1.elog.gz EVENT_EXPLORER_TIMING=1 \
+    cargo test --release --lib -- --ignored --nocapture bench::gui_bench
+```
+
+Paths use the platform's `PATH` separator. Run it before and after a
+performance change on the same captures and quote both.
+
 ### Deploy the web build to GitHub Pages
 
 GH Pages serves the trunk output unchanged — the `.wasm` file gets the

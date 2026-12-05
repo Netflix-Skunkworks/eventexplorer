@@ -635,8 +635,23 @@ pub fn parse_elog_with_progress(filepath: &str, progress: &LoadProgress) -> Resu
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_path(filepath: &str, progress: &LoadProgress, keep: Keep) -> Result<ParsedCapture> {
     progress.store_permille(0);
+    let start = std::time::Instant::now();
     let parts = open_captures(filepath, Some(progress))?;
-    parse_opened_parts(filepath, parts, progress, keep)
+    log_load_timing(&format!("open {filepath}"), start);
+    let start = std::time::Instant::now();
+    let capture = parse_opened_parts(filepath, parts, progress, keep);
+    log_load_timing(&format!("parse {filepath}"), start);
+    capture
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn log_load_timing(what: &str, start: std::time::Instant) {
+    if timing_enabled() {
+        eprintln!(
+            "[timing] {what}: {:.1} ms",
+            start.elapsed().as_secs_f64() * 1e3
+        );
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -783,7 +798,9 @@ fn parse_elogs_inner(
     progress.set_window(900, 1000);
     progress.store_permille(0);
     progress.set_status(format!("Merging {n} captures…"));
+    let start = std::time::Instant::now();
     let merged = merge_captures(captures)?;
+    log_load_timing(&format!("merge {n} files"), start);
     progress.set_window(0, 1000);
     Ok(merged)
 }
