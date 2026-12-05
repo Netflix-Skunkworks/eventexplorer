@@ -520,14 +520,44 @@ pub fn flame_pc_is_kernel(addr: u64) -> bool {
 /// [`build_flame_tree`] uses on its insert walk; shared so the
 /// stack-filter pre-pass and the insert agree on canonical identity.
 #[allow(clippy::too_many_arguments)]
+/// [`frame_key`] results by `(pc, sample pid)` for one flame build. A
+/// capture has far fewer distinct frames than sampled frames. A key
+/// only depends on the canonical tables through entries that the first
+/// lookup of that frame inserted, so a remembered key stays exact.
+type FrameKeyMemo = FxHashMap<(u64, u32), (u64, u32, u64)>;
+
+#[allow(clippy::too_many_arguments)]
 fn frame_key(
     profile: &CpuProfile,
     addr: u64,
     sample_pid: u32,
     by_symbol: bool,
     split_user_by_pid: bool,
-    user_sym_canon: &mut HashMap<(u32, u64), (u64, u32)>,
-    user_mod_canon: &mut HashMap<u32, (u64, u32)>,
+    user_sym_canon: &mut FxHashMap<(u32, u64), (u64, u32)>,
+    user_mod_canon: &mut FxHashMap<u32, (u64, u32)>,
+    memo: &mut FrameKeyMemo,
+) -> (u64, u32, u64) {
+    *memo.entry((addr, sample_pid)).or_insert_with(|| {
+        resolve_frame_key(
+            profile,
+            addr,
+            sample_pid,
+            by_symbol,
+            split_user_by_pid,
+            user_sym_canon,
+            user_mod_canon,
+        )
+    })
+}
+
+fn resolve_frame_key(
+    profile: &CpuProfile,
+    addr: u64,
+    sample_pid: u32,
+    by_symbol: bool,
+    split_user_by_pid: bool,
+    user_sym_canon: &mut FxHashMap<(u32, u64), (u64, u32)>,
+    user_mod_canon: &mut FxHashMap<u32, (u64, u32)>,
 ) -> (u64, u32, u64) {
     // Resolve once and reuse: the symbolizer trial-runs the kernel
     // path, then (when pid is known) the user path, so we get the
@@ -667,8 +697,9 @@ fn stack_filter_passes(
 /// helper so their totals agree with the Flame tab, including CTRL/ALT stack
 /// selectors and process-group selectors.
 pub(crate) fn filtered_sample_indices(profile: &CpuProfile, filter: &FlameFilter) -> Vec<usize> {
-    let mut user_sym_canon: HashMap<(u32, u64), (u64, u32)> = HashMap::new();
-    let mut user_mod_canon: HashMap<u32, (u64, u32)> = HashMap::new();
+    let mut user_sym_canon: FxHashMap<(u32, u64), (u64, u32)> = FxHashMap::default();
+    let mut user_mod_canon: FxHashMap<u32, (u64, u32)> = FxHashMap::default();
+    let mut memo = FrameKeyMemo::default();
     let has_group_selector = filter
         .include_stacks
         .iter()
@@ -698,6 +729,7 @@ pub(crate) fn filtered_sample_indices(profile: &CpuProfile, filter: &FlameFilter
                     false,
                     &mut user_sym_canon,
                     &mut user_mod_canon,
+                    &mut memo,
                 ));
             }
             if !stack_filter_passes(
@@ -744,8 +776,9 @@ pub fn samples_on_symbol_path(
         .copied()
         .filter(|(addr, _)| *addr != FLAME_GROUP_ADDR)
         .collect();
-    let mut user_sym_canon: HashMap<(u32, u64), (u64, u32)> = HashMap::new();
-    let mut user_mod_canon: HashMap<u32, (u64, u32)> = HashMap::new();
+    let mut user_sym_canon: FxHashMap<(u32, u64), (u64, u32)> = FxHashMap::default();
+    let mut user_mod_canon: FxHashMap<u32, (u64, u32)> = FxHashMap::default();
+    let mut memo = FrameKeyMemo::default();
     let mut frame_keys: Vec<(u64, u32, u64)> = Vec::new();
     let mut out = Vec::new();
     let mut anchor_key = None;
@@ -763,6 +796,7 @@ pub fn samples_on_symbol_path(
                 split_user_by_pid,
                 &mut user_sym_canon,
                 &mut user_mod_canon,
+                &mut memo,
             ));
         }
         let keys: Vec<(u64, u32)> = frame_keys.iter().map(|&(key, pid, _)| (key, pid)).collect();
@@ -881,8 +915,9 @@ pub fn build_flame_tree_filtered(
     // - `user_mod_canon`: `user_file_id -> (canonical_map_base,
     //   canonical_pid)`. Same idea for `SymbolHit::UserModuleOnly`,
     //   where "the DSO" is the finest-grained identity we have.
-    let mut user_sym_canon: HashMap<(u32, u64), (u64, u32)> = HashMap::new();
-    let mut user_mod_canon: HashMap<u32, (u64, u32)> = HashMap::new();
+    let mut user_sym_canon: FxHashMap<(u32, u64), (u64, u32)> = FxHashMap::default();
+    let mut user_mod_canon: FxHashMap<u32, (u64, u32)> = FxHashMap::default();
+    let mut memo = FrameKeyMemo::default();
 
     let has_group_selector = filter
         .include_stacks
@@ -923,6 +958,7 @@ pub fn build_flame_tree_filtered(
                 split_user_by_pid,
                 &mut user_sym_canon,
                 &mut user_mod_canon,
+                &mut memo,
             ));
         }
         if stack_filters_on
@@ -974,7 +1010,7 @@ pub fn build_flame_tree_filtered(
                 let group_pid = if label == KERNEL_GROUP_LABEL {
                     0
                 } else {
-                    profile.sample_owner_pid(s.tid, s.pid, s.ts, &s.frames)
+                    owner
                 };
                 let group = root.group_child_mut(&label, group_pid);
                 group.total_count += w;
