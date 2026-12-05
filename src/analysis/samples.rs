@@ -4762,20 +4762,48 @@ fn bump_title(
     push_step(pts.entry(title).or_default(), t, y);
 }
 
-fn drop_present<K: Eq + std::hash::Hash>(
-    present: &mut FxHashSet<K>,
-    pts: &mut FxHashMap<String, Vec<[f64; 2]>>,
-    title_n: &mut FxHashMap<String, u32>,
-    title: String,
-    t: f64,
-    keep: impl Fn(&K) -> bool,
-) {
-    let before = present.len();
-    present.retain(keep);
-    let gone = (before - present.len()) as i32;
-    if gone > 0 {
-        bump_title(pts, title_n, title, t, -gone);
-    }
+/// Live members keyed by `(provider, session)` then instance, so a
+/// channel or session teardown drops its members without scanning the
+/// rest.
+type LiveByChannel<K> = FxHashMap<(u16, u64), FxHashMap<u32, FxHashSet<K>>>;
+
+fn live_insert<K: Eq + std::hash::Hash>(
+    live: &mut LiveByChannel<K>,
+    ch: (u16, u64),
+    inst: u32,
+    k: K,
+) -> bool {
+    live.entry(ch)
+        .or_default()
+        .entry(inst)
+        .or_default()
+        .insert(k)
+}
+
+fn live_remove<K: Eq + std::hash::Hash>(
+    live: &mut LiveByChannel<K>,
+    ch: (u16, u64),
+    inst: u32,
+    k: &K,
+) -> bool {
+    live.get_mut(&ch)
+        .and_then(|m| m.get_mut(&inst))
+        .is_some_and(|set| set.remove(k))
+}
+
+/// Drop one instance's members (`Some(inst)`) or the whole session's,
+/// returning how many there were.
+fn live_drop<K>(live: &mut LiveByChannel<K>, ch: (u16, u64), inst: Option<u32>) -> i32 {
+    let gone = match inst {
+        Some(inst) => live
+            .get_mut(&ch)
+            .and_then(|m| m.remove(&inst))
+            .map_or(0, |set| set.len()),
+        None => live
+            .remove(&ch)
+            .map_or(0, |m| m.values().map(FxHashSet::len).sum()),
+    };
+    gone as i32
 }
 
 /// Reconstruct per-title occupancy from `CHANNEL_SUBSCRIBER` when
@@ -5059,8 +5087,8 @@ fn ella_subscription_pts_from_subscribers(
         };
         names.insert((c.provider_id, c.session_id), label);
     }
-    let mut present: FxHashSet<(String, u16, u16, u64, u32)> = FxHashSet::default();
-    let mut joined: FxHashSet<(u16, u64, u32, u32)> = FxHashSet::default();
+    let mut present: LiveByChannel<(String, u16)> = FxHashMap::default();
+    let mut joined: LiveByChannel<u32> = FxHashMap::default();
     let mut title_n: FxHashMap<String, u32> = FxHashMap::default();
     let mut pts: FxHashMap<String, Vec<[f64; 2]>> = FxHashMap::default();
     let title_of = |names: &FxHashMap<(u16, u64), String>, e: &EllaEvent| {
@@ -5095,21 +5123,18 @@ fn ella_subscription_pts_from_subscribers(
                     continue;
                 }
                 let title = title_of(&names, e);
-                let key = (
-                    subscriber_address.clone(),
-                    *subscriber_port,
-                    e.provider_id,
-                    e.session_id,
-                    *instance_id,
-                );
+                let ch = (e.provider_id, e.session_id);
+                let key = (subscriber_address.clone(), *subscriber_port);
                 let t = e.ts.saturating_sub(t0_us) as f64 / 1_000_000.0;
                 match *state {
                     ELLA_SUBSCRIBER_SUBSCRIBED => {
-                        if present.insert(key) {
+                        if live_insert(&mut present, ch, *instance_id, key) {
                             bump_title(&mut pts, &mut title_n, title, t, 1);
                         }
                     }
-                    ELLA_SUBSCRIBER_UNSUBSCRIBED if present.remove(&key) => {
+                    ELLA_SUBSCRIBER_UNSUBSCRIBED
+                        if live_remove(&mut present, ch, *instance_id, &key) =>
+                    {
                         bump_title(&mut pts, &mut title_n, title, t, -1);
                     }
                     _ => {}
@@ -5127,7 +5152,12 @@ fn ella_subscription_pts_from_subscribers(
                 {
                     continue;
                 }
-                if joined.insert((e.provider_id, e.session_id, *instance_id, *sub_id)) {
+                if live_insert(
+                    &mut joined,
+                    (e.provider_id, e.session_id),
+                    *instance_id,
+                    *sub_id,
+                ) {
                     let t = e.ts.saturating_sub(t0_us) as f64 / 1_000_000.0;
                     bump_title(&mut pts, &mut title_n, title_of(&names, e), t, 1);
                 }
@@ -5137,7 +5167,12 @@ fn ella_subscription_pts_from_subscribers(
                 sub_id,
                 ..
             } => {
-                if joined.remove(&(e.provider_id, e.session_id, *instance_id, *sub_id)) {
+                if live_remove(
+                    &mut joined,
+                    (e.provider_id, e.session_id),
+                    *instance_id,
+                    sub_id,
+                ) {
                     let t = e.ts.saturating_sub(t0_us) as f64 / 1_000_000.0;
                     bump_title(&mut pts, &mut title_n, title_of(&names, e), t, -1);
                 }
@@ -5147,46 +5182,27 @@ fn ella_subscription_pts_from_subscribers(
                     continue;
                 }
                 let t = e.ts.saturating_sub(t0_us) as f64 / 1_000_000.0;
-                let pid = e.provider_id;
-                let sid = e.session_id;
-                let inst = *instance_id;
-                drop_present(
-                    &mut present,
-                    &mut pts,
-                    &mut title_n,
-                    title_of(&names, e),
-                    t,
-                    |k| !(k.2 == pid && k.3 == sid && k.4 == inst),
-                );
-                drop_present(
-                    &mut joined,
-                    &mut pts,
-                    &mut title_n,
-                    title_of(&names, e),
-                    t,
-                    |k| !(k.0 == pid && k.1 == sid && k.2 == inst),
-                );
+                let ch = (e.provider_id, e.session_id);
+                for gone in [
+                    live_drop(&mut present, ch, Some(*instance_id)),
+                    live_drop(&mut joined, ch, Some(*instance_id)),
+                ] {
+                    if gone > 0 {
+                        bump_title(&mut pts, &mut title_n, title_of(&names, e), t, -gone);
+                    }
+                }
             }
             EllaPayload::SessionDestroy => {
                 let t = e.ts.saturating_sub(t0_us) as f64 / 1_000_000.0;
-                let pid = e.provider_id;
-                let sid = e.session_id;
-                drop_present(
-                    &mut present,
-                    &mut pts,
-                    &mut title_n,
-                    title_of(&names, e),
-                    t,
-                    |k| !(k.2 == pid && k.3 == sid),
-                );
-                drop_present(
-                    &mut joined,
-                    &mut pts,
-                    &mut title_n,
-                    title_of(&names, e),
-                    t,
-                    |k| !(k.0 == pid && k.1 == sid),
-                );
+                let ch = (e.provider_id, e.session_id);
+                for gone in [
+                    live_drop(&mut present, ch, None),
+                    live_drop(&mut joined, ch, None),
+                ] {
+                    if gone > 0 {
+                        bump_title(&mut pts, &mut title_n, title_of(&names, e), t, -gone);
+                    }
+                }
             }
             _ => {}
         }
