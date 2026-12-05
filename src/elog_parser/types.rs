@@ -1294,31 +1294,28 @@ impl EllaProfile {
 
     /// Distinct `fanout_node` provider ids in this capture.
     pub fn fanout_provider_ids(&self) -> Vec<u16> {
-        let mut ids = FxHashSet::default();
-        for (pid, _) in self.instances.keys() {
-            ids.insert(*pid);
-        }
-        for (pid, _) in self.channels.keys() {
-            ids.insert(*pid);
-        }
-        for s in &self.counts {
-            ids.insert(s.provider_id);
-        }
-        for s in &self.counts_total {
-            ids.insert(s.provider_id);
-        }
-        for s in &self.channel_samples {
-            ids.insert(s.provider_id);
-        }
-        for s in &self.frame_samples {
-            ids.insert(s.provider_id);
-        }
-        for e in &self.events {
-            ids.insert(e.provider_id);
-        }
-        let mut v: Vec<u16> = ids.into_iter().collect();
-        v.sort_unstable();
-        v
+        // A capture has a handful of providers and long runs of the same
+        // one, so a linear check after a last-seen test beats hashing
+        // every event.
+        let mut ids: Vec<u16> = Vec::new();
+        let mut last = None;
+        let mut add = |pid: u16| {
+            if last != Some(pid) {
+                last = Some(pid);
+                if !ids.contains(&pid) {
+                    ids.push(pid);
+                }
+            }
+        };
+        self.instances.keys().for_each(|(pid, _)| add(*pid));
+        self.channels.keys().for_each(|(pid, _)| add(*pid));
+        self.counts.iter().for_each(|s| add(s.provider_id));
+        self.counts_total.iter().for_each(|s| add(s.provider_id));
+        self.channel_samples.iter().for_each(|s| add(s.provider_id));
+        self.frame_samples.iter().for_each(|s| add(s.provider_id));
+        self.events.iter().for_each(|e| add(e.provider_id));
+        ids.sort_unstable();
+        ids
     }
 
     /// `NODE_INFO` is authoritative when the producer emitted it. Older

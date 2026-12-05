@@ -21,6 +21,21 @@
 
 mod session;
 pub use session::*;
+
+/// [`rayon::join`] on native targets; `a` then `b` on wasm.
+pub(crate) fn join<RA: Send, RB: Send>(
+    a: impl FnOnce() -> RA + Send,
+    b: impl FnOnce() -> RB + Send,
+) -> (RA, RB) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rayon::join(a, b)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        (a(), b())
+    }
+}
 mod rate;
 pub use rate::*;
 mod limiter;

@@ -5530,8 +5530,8 @@ fn ella_channel_frame_list_acc(prof: &EllaProfile) -> FxHashMap<(u16, u64), Fram
 fn ella_channel_object_rate_bins(
     prof: &EllaProfile,
     side: u8,
+    sampled: &FxHashSet<(u16, u64)>,
 ) -> FxHashMap<(u16, u64), FxHashMap<i64, f64>> {
-    let sampled = object_rate_sample_sessions(prof, None);
     let mut open: FxHashMap<(u16, u64, u32), u64> = FxHashMap::default();
     let mut bins: FxHashMap<(u16, u64), FxHashMap<i64, f64>> = FxHashMap::default();
     for b in sample_object_rate_boxes(prof, |pid, sid| sampled.contains(&(pid, sid)), 0) {
@@ -5725,16 +5725,35 @@ pub fn build_ella_channel_list(prof: &EllaProfile) -> Vec<EllaChannelListRow> {
     for c in prof.channels.values() {
         groups.entry(ella_channel_title(c)).or_default().push(c);
     }
-    let rx_bins = ella_channel_object_rate_bins(prof, ELLA_SIDE_UPSTREAM);
-    let tx_bins = ella_channel_object_rate_bins(prof, ELLA_SIDE_DOWNSTREAM);
-    let frame_acc = ella_channel_frame_list_acc(prof);
-    let mut errors: FxHashMap<(u16, u64), usize> = FxHashMap::default();
-    for e in &prof.events {
-        if matches!(e.payload, EllaPayload::ChannelError { .. }) {
-            *errors.entry((e.provider_id, e.session_id)).or_insert(0) += 1;
-        }
-    }
-    let subs = ella_session_sub_traffic(prof);
+    // Independent passes over the profile, run in parallel.
+    let sampled = object_rate_sample_sessions(prof, None);
+    let ((rx_bins, tx_bins), (frame_acc, (errors, subs))) = super::join(
+        || {
+            super::join(
+                || ella_channel_object_rate_bins(prof, ELLA_SIDE_UPSTREAM, &sampled),
+                || ella_channel_object_rate_bins(prof, ELLA_SIDE_DOWNSTREAM, &sampled),
+            )
+        },
+        || {
+            super::join(
+                || ella_channel_frame_list_acc(prof),
+                || {
+                    super::join(
+                        || {
+                            let mut errors: FxHashMap<(u16, u64), usize> = FxHashMap::default();
+                            for e in &prof.events {
+                                if matches!(e.payload, EllaPayload::ChannelError { .. }) {
+                                    *errors.entry((e.provider_id, e.session_id)).or_insert(0) += 1;
+                                }
+                            }
+                            errors
+                        },
+                        || ella_session_sub_traffic(prof),
+                    )
+                },
+            )
+        },
+    );
     let mut rows: Vec<EllaChannelListRow> = groups
         .into_iter()
         .map(|(name, mut members)| {
