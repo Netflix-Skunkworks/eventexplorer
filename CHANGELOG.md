@@ -26,6 +26,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Faster GUI loads and tabs. The GUI parses the files of a rolled set
+  in parallel, merges them without re-sorting what is already in order,
+  and builds the Fanout views in parallel; schema fields resolve once
+  per event, gzip uses the zlib-rs backend, and Fanout events take 72
+  bytes instead of 112. An 11-part relay set opens in about a third of
+  the time with 20% less memory. The first Flame build resolves each
+  distinct frame once (2.5x faster on a 3.4M-sample capture), opening a
+  TCP session reuses the System tab's CPU bins instead of rescanning
+  every sample, the System tab caches its nginx bins between frames, and
+  opening a Fanout channel takes one pass over the events instead of two.
+
 - `elog_cli` drops what the subcommand doesn't read from each file of a
   rolled set before loading the next, so provider-level commands
   (`ifsamples`, `ellastats`, `percore`, `flame`, …) peak near one file's
