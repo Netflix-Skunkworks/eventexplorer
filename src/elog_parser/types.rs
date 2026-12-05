@@ -694,29 +694,7 @@ pub enum EllaPayload {
     },
     /// One in-process ring transition. `zone`, `zone_wanted`, `fill` and
     /// `ring_index` are 0 on builds before the ring-zone layout.
-    RingState {
-        phase: u8,
-        reason: u8,
-        instance_id: u32,
-        channel_id: u32,
-        ring_id: u32,
-        old_ring_id: u32,
-        old_slots: u32,
-        new_slots: u32,
-        slot_size: u32,
-        depth: u32,
-        rate_pps: u32,
-        chain: u32,
-        consumers: u32,
-        position: u64,
-        held_kb: u32,
-        arena_used_kb: u32,
-        rings: u32,
-        zone: u8,
-        zone_wanted: u8,
-        fill: u8,
-        ring_index: u32,
-    },
+    RingState(Box<RingStateData>),
     /// A grow moving the kernel's PF_RXRING route; `channel_id` is the
     /// REGISTER key and the ring indexes its `ring_index`.
     RingRepoint {
@@ -772,27 +750,11 @@ pub enum EllaPayload {
     },
     /// Names a downstream client before its first `SubscriberJoin`, on
     /// the global session.
-    SubscriberClient {
-        instance_id: u32,
-        client_id: u32,
-        subscriber_address: String,
-        subscriber_port: u16,
-        pbcid: String,
-    },
+    SubscriberClient(Box<SubscriberClientData>),
     /// A subscription going live; `replay` marks a state-dump re-emit.
     /// Address, port and PBCID come from the `SubscriberClient` with the
     /// same `instance_id` / `client_id`, filled in after the load.
-    SubscriberJoin {
-        instance_id: u32,
-        sub_id: u32,
-        client_id: u32,
-        request_id: u32,
-        subscriber_address: String,
-        subscriber_port: u16,
-        pending_ms: u16,
-        replay: bool,
-        pbcid: String,
-    },
+    SubscriberJoin(Box<SubscriberJoinData>),
     /// End of the `SubscriberJoin` with the same `instance_id` / `sub_id`.
     SubscriberLeave {
         instance_id: u32,
@@ -812,64 +774,14 @@ pub enum EllaPayload {
         bytes: u32,
     },
     /// Origin object encode/enqueue/pacer timing (`OBJECT` keyword).
-    ObjectTiming {
-        instance_id: u32,
-        object_id: u32,
-        first_packet: u32,
-        packets_sent: u32,
-        packets_total: u32,
-        packets_unsent: u32,
-        start_lateness_us: i32,
-        signature_duration_us: u32,
-        encode_duration_us: u32,
-        enqueue_duration_us: u32,
-    },
+    ObjectTiming(Box<ObjectTimingData>),
     /// Origin history ring prefetch: one STARTED over the range, then one
     /// completion per segment (`HISTORY` keyword).
-    HistoryPrefetch {
-        phase: u8,
-        instance_id: u32,
-        stream_id: u32,
-        encode_group_id: u32,
-        history_count: u8,
-        live_edge: u32,
-        segment_lo: u32,
-        segment_hi: u32,
-        latency_us: u32,
-        http_code: u16,
-        stream_name: String,
-    },
+    HistoryPrefetch(Box<HistoryPrefetchData>),
     /// One encode pass's history sends; bit r of a mask is channel r=r.
-    HistorySend {
-        instance_id: u32,
-        stream_id: u32,
-        encode_group_id: u32,
-        object_id: u32,
-        history_count: u8,
-        late_prefetch: bool,
-        sent_mask: u32,
-        miss_mask: u32,
-        oldest_object_id: u32,
-        oldest_segment: u32,
-        newest_object_id: u32,
-        newest_segment: u32,
-    },
+    HistorySend(Box<HistorySendData>),
     /// One completed origin live segment fetch (`OBJECT` keyword).
-    SegmentFetch {
-        action: u8,
-        instance_id: u32,
-        stream_id: u32,
-        segment: u32,
-        http_code: u16,
-        curl_error: u16,
-        fetch_errors: u16,
-        request_ast_us: i32,
-        start_lag_us: i32,
-        ttfb_us: u32,
-        total_us: u32,
-        bytes: u32,
-        margin_us: i32,
-    },
+    SegmentFetch(Box<SegmentFetchData>),
     FrameSent {
         instance_id: u32,
         object_id: u32,
@@ -901,16 +813,136 @@ pub enum EllaPayload {
         detail: u32,
         requested: u32,
     },
-    RelayError {
-        code: u8,
-        instance_id: u32,
-        channel_id: u32,
-        channel_id_known: bool,
-        detail: u32,
-        message_type: u8,
-        subscriber_address: String,
-        subscriber_port: u16,
-    },
+    RelayError(Box<RelayErrorData>),
+}
+
+/// Fields of [`EllaPayload::RingState`], boxed to keep the enum small.
+#[derive(Debug, Clone)]
+pub struct RingStateData {
+    pub phase: u8,
+    pub reason: u8,
+    pub instance_id: u32,
+    pub channel_id: u32,
+    pub ring_id: u32,
+    pub old_ring_id: u32,
+    pub old_slots: u32,
+    pub new_slots: u32,
+    pub slot_size: u32,
+    pub depth: u32,
+    pub rate_pps: u32,
+    pub chain: u32,
+    pub consumers: u32,
+    pub position: u64,
+    pub held_kb: u32,
+    pub arena_used_kb: u32,
+    pub rings: u32,
+    pub zone: u8,
+    pub zone_wanted: u8,
+    pub fill: u8,
+    pub ring_index: u32,
+}
+
+/// Fields of [`EllaPayload::SubscriberJoin`], boxed to keep the enum small.
+#[derive(Debug, Clone)]
+pub struct SubscriberJoinData {
+    pub instance_id: u32,
+    pub sub_id: u32,
+    pub client_id: u32,
+    pub request_id: u32,
+    pub subscriber_address: String,
+    pub subscriber_port: u16,
+    pub pending_ms: u16,
+    pub replay: bool,
+    pub pbcid: String,
+}
+
+/// Fields of [`EllaPayload::SubscriberClient`], boxed to keep the enum small.
+#[derive(Debug, Clone)]
+pub struct SubscriberClientData {
+    pub instance_id: u32,
+    pub client_id: u32,
+    pub subscriber_address: String,
+    pub subscriber_port: u16,
+    pub pbcid: String,
+}
+
+/// Fields of [`EllaPayload::HistoryPrefetch`], boxed to keep the enum small.
+#[derive(Debug, Clone)]
+pub struct HistoryPrefetchData {
+    pub phase: u8,
+    pub instance_id: u32,
+    pub stream_id: u32,
+    pub encode_group_id: u32,
+    pub history_count: u8,
+    pub live_edge: u32,
+    pub segment_lo: u32,
+    pub segment_hi: u32,
+    pub latency_us: u32,
+    pub http_code: u16,
+    pub stream_name: String,
+}
+
+/// Fields of [`EllaPayload::RelayError`], boxed to keep the enum small.
+#[derive(Debug, Clone)]
+pub struct RelayErrorData {
+    pub code: u8,
+    pub instance_id: u32,
+    pub channel_id: u32,
+    pub channel_id_known: bool,
+    pub detail: u32,
+    pub message_type: u8,
+    pub subscriber_address: String,
+    pub subscriber_port: u16,
+}
+
+/// Fields of [`EllaPayload::SegmentFetch`], boxed to keep the enum small.
+#[derive(Debug, Clone)]
+pub struct SegmentFetchData {
+    pub action: u8,
+    pub instance_id: u32,
+    pub stream_id: u32,
+    pub segment: u32,
+    pub http_code: u16,
+    pub curl_error: u16,
+    pub fetch_errors: u16,
+    pub request_ast_us: i32,
+    pub start_lag_us: i32,
+    pub ttfb_us: u32,
+    pub total_us: u32,
+    pub bytes: u32,
+    pub margin_us: i32,
+}
+
+/// Fields of [`EllaPayload::ObjectTiming`], boxed to keep the enum small.
+#[derive(Debug, Clone)]
+pub struct ObjectTimingData {
+    pub instance_id: u32,
+    pub object_id: u32,
+    pub first_packet: u32,
+    pub packets_sent: u32,
+    pub packets_total: u32,
+    pub packets_unsent: u32,
+    pub start_lateness_us: i32,
+    pub signature_duration_us: u32,
+    pub encode_duration_us: u32,
+    pub enqueue_duration_us: u32,
+}
+
+/// Fields of [`EllaPayload::HistorySend`], boxed to keep the enum small.
+#[derive(Debug, Clone)]
+pub struct HistorySendData {
+    pub instance_id: u32,
+    pub stream_id: u32,
+    pub encode_group_id: u32,
+    pub object_id: u32,
+    pub history_count: u8,
+    pub late_prefetch: bool,
+    pub sent_mask: u32,
+    pub miss_mask: u32,
+    pub oldest_object_id: u32,
+    pub oldest_segment: u32,
+    pub newest_object_id: u32,
+    pub newest_segment: u32,
 }
 
 /// One decoded `fanout_node` lifecycle, subscriber, or object event.
@@ -1262,7 +1294,7 @@ impl EllaProfile {
     pub fn has_object_timing(&self) -> bool {
         self.events
             .iter()
-            .any(|event| matches!(&event.payload, EllaPayload::ObjectTiming { .. }))
+            .any(|event| matches!(&event.payload, EllaPayload::ObjectTiming(_)))
     }
 
     /// Process-wide traffic / join counter samples (CDN metrics fields).

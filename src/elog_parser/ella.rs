@@ -110,7 +110,7 @@ pub fn ingest_ella_relay(
                 }
             };
             let packed = r.typed() || !(size == 20 || size >= 69);
-            let payload = EllaPayload::RelayError {
+            let payload = EllaPayload::RelayError(Box::new(RelayErrorData {
                 code: r.u8("code", 0),
                 instance_id: r.u32("instance_id", if packed { 1 } else { 4 }),
                 channel_id: r.u32("channel_id", if packed { 5 } else { 8 }),
@@ -119,7 +119,7 @@ pub fn ingest_ella_relay(
                 message_type: r.u8("message_type", if packed { 16 } else { 20 }),
                 subscriber_address,
                 subscriber_port,
-            };
+            }));
             push_event(
                 prof,
                 ts,
@@ -290,7 +290,7 @@ pub fn ingest_ella_relay(
         EVT_ELLA_RELAY_SUBSCRIBER_CLIENT if r.typed() || size >= 27 => {
             let addr = r.in6_addr("subscriber_address", 10);
             let pbcid_len = r.u8("pbcid_len", 26) as usize;
-            let payload = EllaPayload::SubscriberClient {
+            let payload = EllaPayload::SubscriberClient(Box::new(SubscriberClientData {
                 instance_id: r.u32("instance_id", 0),
                 client_id: r.u32("client_id", 4),
                 subscriber_address: addr
@@ -298,7 +298,7 @@ pub fn ingest_ella_relay(
                     .map_or_else(|| addr.to_string(), |a| a.to_string()),
                 subscriber_port: r.u16("subscriber_port", 8),
                 pbcid: r.text("pbcid", 27, pbcid_len),
-            };
+            }));
             push_event(
                 prof,
                 ts,
@@ -312,7 +312,7 @@ pub fn ingest_ella_relay(
             true
         }
         EVT_ELLA_RELAY_SUBSCRIBER_JOINED if r.typed() || size >= 19 => {
-            let payload = EllaPayload::SubscriberJoin {
+            let payload = EllaPayload::SubscriberJoin(Box::new(SubscriberJoinData {
                 instance_id: r.u32("instance_id", 0),
                 sub_id: r.u32("sub_id", 4),
                 client_id: r.u32("client_id", 8),
@@ -322,7 +322,7 @@ pub fn ingest_ella_relay(
                 pending_ms: r.u16("pending_ms", 16),
                 replay: r.u8("replay", 18) != 0,
                 pbcid: String::new(),
-            };
+            }));
             push_event(
                 prof,
                 ts,
@@ -723,7 +723,7 @@ pub fn ingest_ella_relay(
                 provider_id,
                 session_id,
                 event_id,
-                EllaPayload::RingState {
+                EllaPayload::RingState(Box::new(RingStateData {
                     phase: r.u8("phase", 0),
                     reason: r.u8("reason", 1),
                     instance_id: r.u32("instance_id", 2),
@@ -745,7 +745,7 @@ pub fn ingest_ella_relay(
                     zone_wanted: if zoned { r.u8("zone_wanted", 67) } else { 0 },
                     fill: if zoned { r.u8("fill", 68) } else { 0 },
                     ring_index: if zoned { r.u32("ring_index", 69) } else { 0 },
-                },
+                })),
             );
             true
         }
@@ -961,7 +961,7 @@ pub fn ingest_ella_relay(
                 provider_id,
                 session_id,
                 event_id,
-                EllaPayload::ObjectTiming {
+                EllaPayload::ObjectTiming(Box::new(ObjectTimingData {
                     instance_id: r.u32("instance_id", 0),
                     object_id: r.u32("object_id", 4),
                     first_packet: if r.typed() || o != 0 {
@@ -976,7 +976,7 @@ pub fn ingest_ella_relay(
                     signature_duration_us: r.u32("signature_duration_us", 24 + o),
                     encode_duration_us: r.u32("encode_duration_us", 28 + o),
                     enqueue_duration_us: r.u32("enqueue_duration_us", 32 + o),
-                },
+                })),
             );
             true
         }
@@ -990,7 +990,7 @@ pub fn ingest_ella_relay(
                 provider_id,
                 session_id,
                 event_id,
-                EllaPayload::HistoryPrefetch {
+                EllaPayload::HistoryPrefetch(Box::new(HistoryPrefetchData {
                     phase: r.u8("phase", 0),
                     instance_id: r.u32("instance_id", 1),
                     stream_id: r.u32("stream_id", 5),
@@ -1002,7 +1002,7 @@ pub fn ingest_ella_relay(
                     latency_us: r.u32("latency_us", 26),
                     http_code: r.u16("http_code", 30),
                     stream_name: r.text("stream_name", 33, name_len),
-                },
+                })),
             );
             true
         }
@@ -1015,7 +1015,7 @@ pub fn ingest_ella_relay(
                 provider_id,
                 session_id,
                 event_id,
-                EllaPayload::HistorySend {
+                EllaPayload::HistorySend(Box::new(HistorySendData {
                     instance_id: r.u32("instance_id", 0),
                     stream_id: r.u32("stream_id", 4),
                     encode_group_id: r.u32("encode_group_id", 8),
@@ -1028,7 +1028,7 @@ pub fn ingest_ella_relay(
                     oldest_segment: r.u32("oldest_segment", 30),
                     newest_object_id: r.u32("newest_object_id", 34),
                     newest_segment: r.u32("newest_segment", 38),
-                },
+                })),
             );
             true
         }
@@ -1041,7 +1041,7 @@ pub fn ingest_ella_relay(
                 provider_id,
                 session_id,
                 event_id,
-                EllaPayload::SegmentFetch {
+                EllaPayload::SegmentFetch(Box::new(SegmentFetchData {
                     action: r.u8("action", 0),
                     instance_id: r.u32("instance_id", 1),
                     stream_id: r.u32("stream_id", 5),
@@ -1055,7 +1055,7 @@ pub fn ingest_ella_relay(
                     total_us: r.u32("total_us", 31),
                     bytes: r.u32("bytes", 35),
                     margin_us: r.i32("margin_us", 39),
-                },
+                })),
             );
             true
         }
@@ -1397,47 +1397,51 @@ fn resolve_subscriber_clients(prof: &mut EllaProfile) {
     let mut unresolved = Vec::new();
     for (i, e) in prof.events.iter_mut().enumerate() {
         match &mut e.payload {
-            EllaPayload::SubscriberClient {
-                instance_id,
-                client_id,
-                subscriber_address,
-                subscriber_port,
-                pbcid,
-            } => {
+            EllaPayload::SubscriberClient(payload_data) => {
+                let SubscriberClientData {
+                    instance_id,
+                    client_id,
+                    subscriber_address,
+                    subscriber_port,
+                    pbcid,
+                } = &**payload_data;
                 clients.insert(
                     (e.provider_id, *instance_id, *client_id),
                     (subscriber_address.clone(), *subscriber_port, pbcid.clone()),
                 );
             }
-            EllaPayload::SubscriberJoin {
+            EllaPayload::SubscriberJoin(payload_data) => {
+                let SubscriberJoinData {
+                    instance_id,
+                    client_id,
+                    subscriber_address,
+                    subscriber_port,
+                    pbcid,
+                    ..
+                } = &mut **payload_data;
+                match clients.get(&(e.provider_id, *instance_id, *client_id)) {
+                    Some((a, p, id)) => {
+                        *subscriber_address = a.clone();
+                        *subscriber_port = *p;
+                        *pbcid = id.clone();
+                    }
+                    None => unresolved.push(i),
+                }
+            }
+            _ => {}
+        }
+    }
+    for i in unresolved {
+        let e = &mut prof.events[i];
+        if let EllaPayload::SubscriberJoin(join) = &mut e.payload {
+            let SubscriberJoinData {
                 instance_id,
                 client_id,
                 subscriber_address,
                 subscriber_port,
                 pbcid,
                 ..
-            } => match clients.get(&(e.provider_id, *instance_id, *client_id)) {
-                Some((a, p, id)) => {
-                    *subscriber_address = a.clone();
-                    *subscriber_port = *p;
-                    *pbcid = id.clone();
-                }
-                None => unresolved.push(i),
-            },
-            _ => {}
-        }
-    }
-    for i in unresolved {
-        let e = &mut prof.events[i];
-        if let EllaPayload::SubscriberJoin {
-            instance_id,
-            client_id,
-            subscriber_address,
-            subscriber_port,
-            pbcid,
-            ..
-        } = &mut e.payload
-        {
+            } = &mut **join;
             if let Some((a, p, id)) = clients.get(&(e.provider_id, *instance_id, *client_id)) {
                 *subscriber_address = a.clone();
                 *subscriber_port = *p;
@@ -1632,11 +1636,12 @@ fn apply_to_channel(
         }
         // A replay for a key already live is a no-op; one for an unseen
         // key predates the capture and counts from here.
-        EllaPayload::SubscriberJoin {
-            instance_id,
-            sub_id,
-            ..
-        } => {
+        EllaPayload::SubscriberJoin(payload_data) => {
+            let SubscriberJoinData {
+                instance_id,
+                sub_id,
+                ..
+            } = &**payload_data;
             let key = (provider_id, session_id, *instance_id, *sub_id);
             if !prof.live_subs.insert(key) {
                 return;
@@ -1897,22 +1902,23 @@ mod tests {
         assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_RING_STATE, &b));
         for (i, zoned) in [(1, false), (2, true)] {
             match &prof.events[i].payload {
-                EllaPayload::RingState {
-                    phase,
-                    reason,
-                    instance_id,
-                    channel_id,
-                    ring_id,
-                    old_ring_id,
-                    new_slots,
-                    consumers,
-                    position,
-                    rings,
-                    zone,
-                    fill,
-                    ring_index,
-                    ..
-                } => {
+                EllaPayload::RingState(payload_data) => {
+                    let RingStateData {
+                        phase,
+                        reason,
+                        instance_id,
+                        channel_id,
+                        ring_id,
+                        old_ring_id,
+                        new_slots,
+                        consumers,
+                        position,
+                        rings,
+                        zone,
+                        fill,
+                        ring_index,
+                        ..
+                    } = &**payload_data;
                     assert_eq!((*phase, *reason), (2, 3));
                     assert_eq!((*instance_id, *channel_id, *ring_id), (1, 2, 3));
                     assert_eq!((*old_ring_id, *new_slots, *consumers), (4, 6, 11));
@@ -2036,18 +2042,19 @@ mod tests {
         b.extend_from_slice(b"/1/2");
         assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_HISTORY_PREFETCH, &b));
         match &prof.events[0].payload {
-            EllaPayload::HistoryPrefetch {
-                phase,
-                instance_id,
-                stream_id,
-                encode_group_id,
-                history_count,
-                live_edge,
-                segment_lo,
-                segment_hi,
-                stream_name,
-                ..
-            } => {
+            EllaPayload::HistoryPrefetch(payload_data) => {
+                let HistoryPrefetchData {
+                    phase,
+                    instance_id,
+                    stream_id,
+                    encode_group_id,
+                    history_count,
+                    live_edge,
+                    segment_lo,
+                    segment_hi,
+                    stream_name,
+                    ..
+                } = &**payload_data;
                 assert_eq!(*phase, 0);
                 assert_eq!((*instance_id, *stream_id, *encode_group_id), (1, 2, 3));
                 assert_eq!(*history_count, 8);
@@ -2069,8 +2076,8 @@ mod tests {
         assert_eq!(b.len(), 42);
         assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_HISTORY_SEND, &b));
         assert!(matches!(
-            prof.events[1].payload,
-            EllaPayload::HistorySend {
+            &prof.events[1].payload,
+            EllaPayload::HistorySend(d) if matches!(**d, HistorySendData {
                 object_id: 100,
                 history_count: 8,
                 late_prefetch: true,
@@ -2079,7 +2086,7 @@ mod tests {
                 oldest_object_id: 95,
                 newest_segment: 98,
                 ..
-            }
+            })
         ));
 
         let mut b = vec![2u8];
@@ -2098,8 +2105,8 @@ mod tests {
         assert_eq!(b.len(), 43);
         assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_SEGMENT_FETCH, &b));
         assert!(matches!(
-            prof.events[2].payload,
-            EllaPayload::SegmentFetch {
+            &prof.events[2].payload,
+            EllaPayload::SegmentFetch(d) if matches!(**d, SegmentFetchData {
                 action: 2,
                 stream_id: 12,
                 segment: 923,
@@ -2113,7 +2120,7 @@ mod tests {
                 bytes: 2502,
                 margin_us: -7,
                 ..
-            }
+            })
         ));
     }
 
@@ -2371,18 +2378,19 @@ mod tests {
         assert!(ingest(&mut prof, 9, EVT_ELLA_RELAY_OBJECT_TIMING, &b));
         assert_eq!(prof.events.len(), 1);
         match &prof.events[0].payload {
-            EllaPayload::ObjectTiming {
-                instance_id,
-                object_id,
-                first_packet,
-                packets_sent,
-                packets_total,
-                packets_unsent,
-                start_lateness_us,
-                signature_duration_us,
-                encode_duration_us,
-                enqueue_duration_us,
-            } => {
+            EllaPayload::ObjectTiming(payload_data) => {
+                let ObjectTimingData {
+                    instance_id,
+                    object_id,
+                    first_packet,
+                    packets_sent,
+                    packets_total,
+                    packets_unsent,
+                    start_lateness_us,
+                    signature_duration_us,
+                    encode_duration_us,
+                    enqueue_duration_us,
+                } = &**payload_data;
                 assert_eq!(*instance_id, 1);
                 assert_eq!(*object_id, 42);
                 assert_eq!(*first_packet, 0);
@@ -2452,8 +2460,8 @@ mod tests {
                 s,
             ));
             assert!(matches!(
-                prof.events[0].payload,
-                EllaPayload::ObjectTiming {
+                &prof.events[0].payload,
+                EllaPayload::ObjectTiming(d) if matches!(**d, ObjectTimingData {
                     object_id: 42,
                     first_packet: 7000,
                     packets_sent: 8,
@@ -2462,7 +2470,7 @@ mod tests {
                     start_lateness_us: -1500,
                     enqueue_duration_us: 50,
                     ..
-                }
+                })
             ));
         }
     }
@@ -3193,13 +3201,14 @@ mod tests {
                 s,
             ));
             match &prof.events[0].payload {
-                EllaPayload::SubscriberClient {
-                    instance_id,
-                    client_id,
-                    subscriber_address,
-                    subscriber_port,
-                    pbcid,
-                } => {
+                EllaPayload::SubscriberClient(payload_data) => {
+                    let SubscriberClientData {
+                        instance_id,
+                        client_id,
+                        subscriber_address,
+                        subscriber_port,
+                        pbcid,
+                    } = &**payload_data;
                     assert_eq!((*instance_id, *client_id), (2, 77));
                     assert_eq!(subscriber_address, "192.0.2.7");
                     assert_eq!(*subscriber_port, 5000);
@@ -3339,16 +3348,17 @@ mod tests {
             &b
         ));
         match &prof.events[0].payload {
-            EllaPayload::RelayError {
-                code,
-                instance_id,
-                channel_id,
-                channel_id_known,
-                detail,
-                message_type,
-                subscriber_address,
-                subscriber_port,
-            } => {
+            EllaPayload::RelayError(payload_data) => {
+                let RelayErrorData {
+                    code,
+                    instance_id,
+                    channel_id,
+                    channel_id_known,
+                    detail,
+                    message_type,
+                    subscriber_address,
+                    subscriber_port,
+                } = &**payload_data;
                 assert_eq!(*code, 1);
                 assert_eq!(*instance_id, 3);
                 assert_eq!(*channel_id, 9);
@@ -3383,15 +3393,16 @@ mod tests {
             &b
         ));
         match &prof.events[0].payload {
-            EllaPayload::RelayError {
-                code,
-                instance_id,
-                detail,
-                message_type,
-                subscriber_address,
-                subscriber_port,
-                ..
-            } => {
+            EllaPayload::RelayError(payload_data) => {
+                let RelayErrorData {
+                    code,
+                    instance_id,
+                    detail,
+                    message_type,
+                    subscriber_address,
+                    subscriber_port,
+                    ..
+                } = &**payload_data;
                 assert_eq!(*code, 42);
                 assert_eq!(*instance_id, 7);
                 assert_eq!(*detail, 0);
@@ -3630,15 +3641,16 @@ mod tests {
             &leave_payload(5)
         ));
         match &prof.events[0].payload {
-            EllaPayload::SubscriberJoin {
-                instance_id,
-                sub_id,
-                client_id,
-                request_id,
-                pending_ms,
-                replay,
-                ..
-            } => {
+            EllaPayload::SubscriberJoin(payload_data) => {
+                let SubscriberJoinData {
+                    instance_id,
+                    sub_id,
+                    client_id,
+                    request_id,
+                    pending_ms,
+                    replay,
+                    ..
+                } = &**payload_data;
                 assert_eq!((*instance_id, *sub_id), (2, 5));
                 assert_eq!((*client_id, *request_id, *pending_ms), (77, 1234, 40));
                 assert!(*replay);
@@ -3698,15 +3710,15 @@ mod tests {
             Some(&schema),
         ));
         assert!(matches!(
-            prof.events[0].payload,
-            EllaPayload::SubscriberJoin {
+            &prof.events[0].payload,
+            EllaPayload::SubscriberJoin(d) if matches!(**d, SubscriberJoinData {
                 sub_id: 5,
                 client_id: 77,
                 request_id: 1234,
                 pending_ms: 40,
                 replay: false,
                 ..
-            }
+            })
         ));
         assert_eq!(prof.channels[&(6, 7)].occ_by_inst[&2], 1);
     }
@@ -3754,18 +3766,21 @@ mod tests {
             .events
             .iter()
             .filter_map(|e| match &e.payload {
-                EllaPayload::SubscriberJoin {
-                    sub_id,
-                    subscriber_address,
-                    subscriber_port,
-                    pbcid,
-                    ..
-                } => Some((
-                    *sub_id,
-                    subscriber_address.clone(),
-                    *subscriber_port,
-                    pbcid.clone(),
-                )),
+                EllaPayload::SubscriberJoin(payload_data) => {
+                    let SubscriberJoinData {
+                        sub_id,
+                        subscriber_address,
+                        subscriber_port,
+                        pbcid,
+                        ..
+                    } = &**payload_data;
+                    Some((
+                        *sub_id,
+                        subscriber_address.clone(),
+                        *subscriber_port,
+                        pbcid.clone(),
+                    ))
+                }
                 _ => None,
             })
             .collect();

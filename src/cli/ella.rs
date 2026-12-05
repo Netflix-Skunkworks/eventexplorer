@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 /// One RING_STATE / RING_REPOINT as `ellarings` and `ellaevents` print it.
 fn ring_detail(p: &EllaPayload) -> Option<String> {
     Some(match p {
-        EllaPayload::RingState {
+        EllaPayload::RingState(payload_data) => { let RingStateData {
             phase,
             reason,
             instance_id,
@@ -41,7 +41,7 @@ fn ring_detail(p: &EllaPayload) -> Option<String> {
             zone_wanted,
             fill,
             ring_index,
-        } => {
+        } = &**payload_data;
             let ring = if *old_ring_id != 0 {
                 format!("{old_ring_id}->{ring_id}")
             } else {
@@ -83,9 +83,13 @@ pub fn cmd_ella_rings(prof: &EllaProfile, capture_start: u64, channel: Option<u3
     for e in &prof.events {
         let detail = match &e.payload {
             EllaPayload::RingRegistry { .. } if channel.is_none() => payload_detail(&e.payload),
-            EllaPayload::RingState { channel_id, .. }
-            | EllaPayload::RingRepoint { channel_id, .. } => {
-                if channel.is_some_and(|c| c != *channel_id) {
+            EllaPayload::RingState(_) | EllaPayload::RingRepoint { .. } => {
+                let channel_id = match &e.payload {
+                    EllaPayload::RingState(d) => d.channel_id,
+                    EllaPayload::RingRepoint { channel_id, .. } => *channel_id,
+                    _ => unreachable!(),
+                };
+                if channel.is_some_and(|c| c != channel_id) {
                     continue;
                 }
                 ring_detail(&e.payload).unwrap_or_default()
@@ -125,7 +129,7 @@ fn payload_detail(p: &EllaPayload) -> String {
         } => format!(
             "max_rings={max_rings} arena_kb={arena_kb} slot_size={slot_size} slots={start_slots}-{max_slots} buffer_ms={buffer_ms} workers={workers}"
         ),
-        EllaPayload::RingState { .. } | EllaPayload::RingRepoint { .. } => {
+        EllaPayload::RingState(_) | EllaPayload::RingRepoint { .. } => {
             ring_detail(p).unwrap_or_default()
         }
         EllaPayload::ControlDrop {
@@ -180,16 +184,16 @@ fn payload_detail(p: &EllaPayload) -> String {
             ella_subscriber_state_name(*state),
             ella_subscriber_reason_name(*reason)
         ),
-        EllaPayload::SubscriberClient {
+        EllaPayload::SubscriberClient(payload_data) => { let SubscriberClientData {
             instance_id,
             client_id,
             subscriber_address,
             subscriber_port,
             pbcid,
-        } => format!(
+        } = &**payload_data; format!(
             "instance={instance_id} client={client_id} {subscriber_address}:{subscriber_port} pbcid={pbcid}"
-        ),
-        EllaPayload::SubscriberJoin {
+        ) },
+        EllaPayload::SubscriberJoin(payload_data) => { let SubscriberJoinData {
             instance_id,
             sub_id,
             client_id,
@@ -199,10 +203,10 @@ fn payload_detail(p: &EllaPayload) -> String {
             pending_ms,
             replay,
             pbcid,
-        } => format!(
+        } = &**payload_data; format!(
             "instance={instance_id} sub={sub_id} client={client_id} request={request_id} {subscriber_address}:{subscriber_port} pending_ms={pending_ms} replay={} pbcid={pbcid}",
             *replay as u8
-        ),
+        ) },
         EllaPayload::SubscriberLeave {
             instance_id,
             sub_id,
@@ -235,7 +239,7 @@ fn payload_detail(p: &EllaPayload) -> String {
             "{} instance={instance_id} slot={boundary_index} first_pn={first_packet} packets={packets} bytes={bytes}",
             ella_object_state_name(*state)
         ),
-        EllaPayload::ObjectTiming {
+        EllaPayload::ObjectTiming(payload_data) => { let ObjectTimingData {
             instance_id,
             object_id,
             first_packet,
@@ -246,10 +250,10 @@ fn payload_detail(p: &EllaPayload) -> String {
             signature_duration_us,
             encode_duration_us,
             enqueue_duration_us,
-        } => format!(
+        } = &**payload_data; format!(
             "instance={instance_id} object={object_id} first_pn={first_packet} sent={packets_sent}/{packets_total} unsent={packets_unsent} late_us={start_lateness_us} sign_us={signature_duration_us} encode_us={encode_duration_us} enqueue_us={enqueue_duration_us}"
-        ),
-        EllaPayload::HistoryPrefetch {
+        ) },
+        EllaPayload::HistoryPrefetch(payload_data) => { let HistoryPrefetchData {
             phase,
             instance_id,
             stream_id,
@@ -261,11 +265,11 @@ fn payload_detail(p: &EllaPayload) -> String {
             latency_us,
             http_code,
             stream_name,
-        } => format!(
+        } = &**payload_data; format!(
             "{} instance={instance_id} stream={stream_id} group={encode_group_id} H={history_count} edge={live_edge} segments={segment_lo}-{segment_hi} latency_us={latency_us} http={http_code} name={stream_name}",
             ella_prefetch_phase_name(*phase)
-        ),
-        EllaPayload::HistorySend {
+        ) },
+        EllaPayload::HistorySend(payload_data) => { let HistorySendData {
             instance_id,
             stream_id,
             encode_group_id,
@@ -278,11 +282,11 @@ fn payload_detail(p: &EllaPayload) -> String {
             oldest_segment,
             newest_object_id,
             newest_segment,
-        } => format!(
+        } = &**payload_data; format!(
             "instance={instance_id} stream={stream_id} group={encode_group_id} object={object_id} H={history_count} late_prefetch={} sent=0x{sent_mask:x} miss=0x{miss_mask:x} oldest={oldest_object_id}/{oldest_segment} newest={newest_object_id}/{newest_segment}",
             *late_prefetch as u8
-        ),
-        EllaPayload::SegmentFetch {
+        ) },
+        EllaPayload::SegmentFetch(payload_data) => { let SegmentFetchData {
             action,
             instance_id,
             stream_id,
@@ -296,10 +300,10 @@ fn payload_detail(p: &EllaPayload) -> String {
             total_us,
             bytes,
             margin_us,
-        } => format!(
+        } = &**payload_data; format!(
             "{} instance={instance_id} stream={stream_id} segment={segment} http={http_code} curl={curl_error} errors={fetch_errors} request_ast_us={request_ast_us} start_lag_us={start_lag_us} ttfb_us={ttfb_us} total_us={total_us} bytes={bytes} margin_us={margin_us}",
             ella_fetch_action_name(*action)
-        ),
+        ) },
         EllaPayload::FrameSent {
             instance_id,
             object_id,
@@ -331,7 +335,7 @@ fn payload_detail(p: &EllaPayload) -> String {
             "instance={instance_id} first_pn={first_packet} packets={packets} toggle={} slot={boundary_index} len={frame_len} wire_us={wire_send_us} recv_us={recv_us} fwd_us={fwd_us} residency_us={residency_us}",
             *toggle as u8
         ),
-        EllaPayload::RelayError {
+        EllaPayload::RelayError(payload_data) => { let RelayErrorData {
             code,
             instance_id,
             channel_id,
@@ -340,7 +344,7 @@ fn payload_detail(p: &EllaPayload) -> String {
             message_type,
             subscriber_address,
             subscriber_port,
-        } => {
+        } = &**payload_data;
             let mut out = format!(
                 "{} instance={instance_id} channel_id={channel_id} known={} detail={detail}",
                 ella_relay_error_code_name(*code),
@@ -996,17 +1000,17 @@ fn print_segment_fetch_summary(prof: &EllaProfile, session: Option<u64>) {
         if session.is_some_and(|sid| ella_wire_session(e.session_id) != sid) {
             continue;
         }
-        let EllaPayload::SegmentFetch {
+        let EllaPayload::SegmentFetch(fetch) = &e.payload else {
+            continue;
+        };
+        let SegmentFetchData {
             action,
             stream_id,
             http_code,
             curl_error,
             total_us,
             ..
-        } = e.payload
-        else {
-            continue;
-        };
+        } = **fetch;
         let s = streams.entry((e.provider_id, stream_id)).or_default();
         s.actions[(action as usize).min(5)] += 1;
         if !(200..300).contains(&http_code) {

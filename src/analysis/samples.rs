@@ -1785,16 +1785,16 @@ pub fn build_ella_object_timing_plot(
         if e.provider_id != provider_id {
             continue;
         }
-        let EllaPayload::ObjectTiming {
+        let EllaPayload::ObjectTiming(timing) = &e.payload else {
+            continue;
+        };
+        let ObjectTimingData {
             start_lateness_us,
             signature_duration_us,
             encode_duration_us,
             enqueue_duration_us,
             ..
-        } = &e.payload
-        else {
-            continue;
-        };
+        } = &**timing;
         let bin = e.ts / OBJECT_TIMING_BIN_US;
         late.entry(bin)
             .or_default()
@@ -1875,15 +1875,15 @@ fn object_timing_channel_series(src: &EllaMemberSrc<'_>, t0_us: u64) -> Vec<Ella
         let mut enqueue: std::collections::BTreeMap<u64, Vec<f64>> =
             std::collections::BTreeMap::new();
         for e in &src.events {
-            let EllaPayload::ObjectTiming {
+            let EllaPayload::ObjectTiming(timing) = &e.payload else {
+                continue;
+            };
+            let ObjectTimingData {
                 start_lateness_us,
                 encode_duration_us,
                 enqueue_duration_us,
                 ..
-            } = &e.payload
-            else {
-                continue;
-            };
+            } = &**timing;
             let bin = e.ts / OBJECT_TIMING_BIN_US;
             late.entry(bin)
                 .or_default()
@@ -2265,9 +2265,9 @@ fn error_series(prof: &EllaProfile, provider_id: Option<u16>, t0_us: u64) -> Vec
         if !pid_ok(provider_id, e.provider_id) {
             continue;
         }
-        let (map, code) = match e.payload {
-            EllaPayload::RelayError { code, .. } => (&mut relay, code),
-            EllaPayload::ChannelError { code, .. } => (&mut channel, code),
+        let (map, code) = match &e.payload {
+            EllaPayload::RelayError(err) => (&mut relay, err.code),
+            EllaPayload::ChannelError { code, .. } => (&mut channel, *code),
             _ => continue,
         };
         let t = e.ts.saturating_sub(t0_us) as f64 / 1_000_000.0;
@@ -2658,7 +2658,7 @@ pub fn ella_relay_summary(prof: &EllaProfile) -> EllaRelaySummary {
         relay_errors: prof
             .events
             .iter()
-            .filter(|e| matches!(e.payload, EllaPayload::RelayError { .. }))
+            .filter(|e| matches!(e.payload, EllaPayload::RelayError(_)))
             .count(),
         history: ella_history_summary(prof),
     }
@@ -2980,11 +2980,12 @@ fn build_ella_channel_plot_from(
                 }
                 subs.record(t, &occupancy, *instance_id, prof, provider_id);
             }
-            EllaPayload::SubscriberJoin {
-                instance_id,
-                sub_id,
-                ..
-            } if !sampled => {
+            EllaPayload::SubscriberJoin(join) if !sampled => {
+                let SubscriberJoinData {
+                    instance_id,
+                    sub_id,
+                    ..
+                } = &**join;
                 if !live_joins.insert((*instance_id, *sub_id)) {
                     continue;
                 }
@@ -4141,21 +4142,21 @@ fn payload_instance_id(p: &EllaPayload) -> Option<u32> {
         | EllaPayload::ChannelDestroyed { instance_id, .. }
         | EllaPayload::ChannelIdAssigned { instance_id, .. }
         | EllaPayload::ChannelSubscriber { instance_id, .. }
-        | EllaPayload::SubscriberClient { instance_id, .. }
-        | EllaPayload::SubscriberJoin { instance_id, .. }
         | EllaPayload::SubscriberLeave { instance_id, .. }
         | EllaPayload::ObjectState { instance_id, .. }
-        | EllaPayload::ObjectTiming { instance_id, .. }
         | EllaPayload::FrameSent { instance_id, .. }
         | EllaPayload::FrameRelay { instance_id, .. }
-        | EllaPayload::HistoryPrefetch { instance_id, .. }
-        | EllaPayload::HistorySend { instance_id, .. }
-        | EllaPayload::SegmentFetch { instance_id, .. }
-        | EllaPayload::RingState { instance_id, .. }
         | EllaPayload::RingRepoint { instance_id, .. }
         | EllaPayload::ControlDrop { instance_id, .. }
-        | EllaPayload::ChannelError { instance_id, .. }
-        | EllaPayload::RelayError { instance_id, .. } => Some(*instance_id),
+        | EllaPayload::ChannelError { instance_id, .. } => Some(*instance_id),
+        EllaPayload::SubscriberClient(d) => Some(d.instance_id),
+        EllaPayload::SubscriberJoin(d) => Some(d.instance_id),
+        EllaPayload::ObjectTiming(d) => Some(d.instance_id),
+        EllaPayload::HistoryPrefetch(d) => Some(d.instance_id),
+        EllaPayload::HistorySend(d) => Some(d.instance_id),
+        EllaPayload::SegmentFetch(d) => Some(d.instance_id),
+        EllaPayload::RingState(d) => Some(d.instance_id),
+        EllaPayload::RelayError(d) => Some(d.instance_id),
         EllaPayload::SessionDestroy
         | EllaPayload::NodeInfo { .. }
         | EllaPayload::NodeIdentity { .. }
@@ -4178,17 +4179,20 @@ fn channel_event_detail(p: &EllaPayload) -> String {
         } => format!(
             "{max_rings} rings  {arena_kb} KiB arena  up to {max_slots} slots  {buffer_ms} ms"
         ),
-        EllaPayload::RingState {
-            phase,
-            ring_id,
-            channel_id,
-            old_slots,
-            new_slots,
-            ..
-        } => format!(
-            "ring {ring_id} channel {channel_id} {}  {old_slots} -> {new_slots} slots",
-            ella_ring_phase_name(*phase)
-        ),
+        EllaPayload::RingState(payload_data) => {
+            let RingStateData {
+                phase,
+                ring_id,
+                channel_id,
+                old_slots,
+                new_slots,
+                ..
+            } = &**payload_data;
+            format!(
+                "ring {ring_id} channel {channel_id} {}  {old_slots} -> {new_slots} slots",
+                ella_ring_phase_name(*phase)
+            )
+        }
         EllaPayload::RingRepoint {
             action,
             channel_id,
@@ -4255,30 +4259,32 @@ fn channel_event_detail(p: &EllaPayload) -> String {
                 )
             }
         }
-        EllaPayload::SubscriberClient {
-            client_id,
-            subscriber_address,
-            subscriber_port,
-            pbcid,
-            ..
-        } => {
+        EllaPayload::SubscriberClient(payload_data) => {
+            let SubscriberClientData {
+                client_id,
+                subscriber_address,
+                subscriber_port,
+                pbcid,
+                ..
+            } = &**payload_data;
             let mut out = format!("CLIENT  {client_id}  {subscriber_address}:{subscriber_port}");
             if !pbcid.is_empty() {
                 out.push_str(&format!("  pbcid {pbcid}"));
             }
             out
         }
-        EllaPayload::SubscriberJoin {
-            sub_id,
-            client_id,
-            request_id,
-            subscriber_address,
-            subscriber_port,
-            pending_ms,
-            replay,
-            pbcid,
-            ..
-        } => {
+        EllaPayload::SubscriberJoin(payload_data) => {
+            let SubscriberJoinData {
+                sub_id,
+                client_id,
+                request_id,
+                subscriber_address,
+                subscriber_port,
+                pending_ms,
+                replay,
+                pbcid,
+                ..
+            } = &**payload_data;
             let mut out = format!(
                 "JOIN  sub {sub_id}  client {client_id}  {subscriber_address}:{subscriber_port}  request {request_id}  pending {pending_ms} ms"
             );
@@ -4320,18 +4326,19 @@ fn channel_event_detail(p: &EllaPayload) -> String {
                 format!("{st}  slot {boundary_index}  {packets} pkts  {bytes} B  first pn {first_packet}")
             }
         }
-        EllaPayload::ObjectTiming {
-            object_id,
-            first_packet,
-            packets_sent,
-            packets_total,
-            packets_unsent,
-            start_lateness_us,
-            signature_duration_us,
-            encode_duration_us,
-            enqueue_duration_us,
-            ..
-        } => {
+        EllaPayload::ObjectTiming(payload_data) => {
+            let ObjectTimingData {
+                object_id,
+                first_packet,
+                packets_sent,
+                packets_total,
+                packets_unsent,
+                start_lateness_us,
+                signature_duration_us,
+                encode_duration_us,
+                enqueue_duration_us,
+                ..
+            } = &**payload_data;
             format!(
                 "object {object_id}  first pn {first_packet}  sent {packets_sent}/{packets_total}  unsent {packets_unsent}  late {start_lateness_us} us  sign {signature_duration_us} us  encode {encode_duration_us} us  enqueue {enqueue_duration_us} us"
             )
@@ -4358,57 +4365,61 @@ fn channel_event_detail(p: &EllaPayload) -> String {
         } => {
             format!("slot {boundary_index}  {packets} pkts  first pn {first_packet}  wire {wire_send_us} us  recv {recv_us} us  fwd {fwd_us} us")
         }
-        EllaPayload::HistoryPrefetch {
-            phase,
-            history_count,
-            segment_lo,
-            segment_hi,
-            latency_us,
-            http_code,
-            ..
-        } => {
+        EllaPayload::HistoryPrefetch(payload_data) => {
+            let HistoryPrefetchData {
+                phase,
+                history_count,
+                segment_lo,
+                segment_hi,
+                latency_us,
+                http_code,
+                ..
+            } = &**payload_data;
             format!(
                 "{}  H {history_count}  segments {segment_lo}-{segment_hi}  {latency_us} us  http {http_code}",
                 ella_prefetch_phase_name(*phase)
             )
         }
-        EllaPayload::HistorySend {
-            object_id,
-            history_count,
-            sent_mask,
-            miss_mask,
-            ..
-        } => {
+        EllaPayload::HistorySend(payload_data) => {
+            let HistorySendData {
+                object_id,
+                history_count,
+                sent_mask,
+                miss_mask,
+                ..
+            } = &**payload_data;
             format!(
                 "object {object_id}  H {history_count}  sent 0x{sent_mask:x}  miss 0x{miss_mask:x}"
             )
         }
-        EllaPayload::SegmentFetch {
-            action,
-            stream_id,
-            segment,
-            http_code,
-            curl_error,
-            total_us,
-            bytes,
-            margin_us,
-            ..
-        } => {
+        EllaPayload::SegmentFetch(payload_data) => {
+            let SegmentFetchData {
+                action,
+                stream_id,
+                segment,
+                http_code,
+                curl_error,
+                total_us,
+                bytes,
+                margin_us,
+                ..
+            } = &**payload_data;
             format!(
                 "{}  stream {stream_id}  segment {segment}  http {http_code}  curl {curl_error}  {bytes} B  {total_us} us  margin {margin_us} us",
                 ella_fetch_action_name(*action)
             )
         }
-        EllaPayload::RelayError {
-            code,
-            channel_id,
-            channel_id_known,
-            detail,
-            message_type,
-            subscriber_address,
-            subscriber_port,
-            ..
-        } => {
+        EllaPayload::RelayError(payload_data) => {
+            let RelayErrorData {
+                code,
+                channel_id,
+                channel_id_known,
+                detail,
+                message_type,
+                subscriber_address,
+                subscriber_port,
+                ..
+            } = &**payload_data;
             let mut out = if *channel_id_known {
                 format!(
                     "{}  id {channel_id}  detail {detail}",
@@ -4465,8 +4476,8 @@ fn build_ella_channel_events_from(
         let is_join = matches!(
             e.payload,
             EllaPayload::ChannelSubscriber { .. }
-                | EllaPayload::SubscriberClient { .. }
-                | EllaPayload::SubscriberJoin { .. }
+                | EllaPayload::SubscriberClient(_)
+                | EllaPayload::SubscriberJoin(_)
                 | EllaPayload::SubscriberLeave { .. }
         );
         let is_object = matches!(e.payload, EllaPayload::ObjectState { .. });
@@ -4795,7 +4806,7 @@ fn ella_subscription_pts(
         pid_ok(provider_id, e.provider_id)
             && matches!(
                 e.payload,
-                EllaPayload::ChannelSubscriber { .. } | EllaPayload::SubscriberJoin { .. }
+                EllaPayload::ChannelSubscriber { .. } | EllaPayload::SubscriberJoin(_)
             )
     });
     if !has_sub_events
@@ -5104,12 +5115,13 @@ fn ella_subscription_pts_from_subscribers(
                     _ => {}
                 }
             }
-            EllaPayload::SubscriberJoin {
-                instance_id,
-                sub_id,
-                subscriber_address,
-                ..
-            } => {
+            EllaPayload::SubscriberJoin(payload_data) => {
+                let SubscriberJoinData {
+                    instance_id,
+                    sub_id,
+                    subscriber_address,
+                    ..
+                } = &**payload_data;
                 if is_loopback_addr(subscriber_address)
                     || ella_side(prof, e.provider_id, *instance_id) == ELLA_SIDE_UPSTREAM
                 {
@@ -5886,7 +5898,7 @@ fn ella_session_sub_traffic(prof: &EllaProfile) -> FxHashMap<(u16, u64), EllaSub
     }
     for e in &prof.events {
         match &e.payload {
-            EllaPayload::SubscriberJoin { replay: false, .. } => {
+            EllaPayload::SubscriberJoin(join) if !join.replay => {
                 out.entry((e.provider_id, e.session_id)).or_default().joins += 1;
             }
             EllaPayload::SubscriberLeave { bytes, .. } => {
@@ -7944,7 +7956,7 @@ mod tests {
             EllaPayload::NodeInfo { .. } => EVT_ELLA_RELAY_NODE_INFO,
             EllaPayload::NodeIdentity { .. } => EVT_ELLA_RELAY_NODE_IDENTITY,
             EllaPayload::RingRegistry { .. } => EVT_ELLA_RELAY_RING_REGISTRY,
-            EllaPayload::RingState { .. } => EVT_ELLA_RELAY_RING_STATE,
+            EllaPayload::RingState(_) => EVT_ELLA_RELAY_RING_STATE,
             EllaPayload::RingRepoint { .. } => EVT_ELLA_RELAY_RING_REPOINT,
             EllaPayload::ControlDrop { .. } => EVT_ELLA_RELAY_CONTROL_DROP,
             EllaPayload::SessionCreate { .. } => EVT_ELLA_RELAY_SESSION_CREATE,
@@ -7954,17 +7966,17 @@ mod tests {
             EllaPayload::ChannelError { .. } => EVT_ELLA_RELAY_CHANNEL_ERROR,
             EllaPayload::ChannelDestroyed { .. } => EVT_ELLA_RELAY_CHANNEL_DESTROYED,
             EllaPayload::ChannelSubscriber { .. } => EVT_ELLA_RELAY_CHANNEL_SUBSCRIBER,
-            EllaPayload::SubscriberClient { .. } => EVT_ELLA_RELAY_SUBSCRIBER_CLIENT,
-            EllaPayload::SubscriberJoin { .. } => EVT_ELLA_RELAY_SUBSCRIBER_JOINED,
+            EllaPayload::SubscriberClient(_) => EVT_ELLA_RELAY_SUBSCRIBER_CLIENT,
+            EllaPayload::SubscriberJoin(_) => EVT_ELLA_RELAY_SUBSCRIBER_JOINED,
             EllaPayload::SubscriberLeave { .. } => EVT_ELLA_RELAY_SUBSCRIBER_LEAVE,
             EllaPayload::ObjectState { .. } => EVT_ELLA_RELAY_OBJECT_STATE,
-            EllaPayload::ObjectTiming { .. } => EVT_ELLA_RELAY_OBJECT_TIMING,
+            EllaPayload::ObjectTiming(_) => EVT_ELLA_RELAY_OBJECT_TIMING,
             EllaPayload::FrameSent { .. } => EVT_ELLA_RELAY_FRAME_SENT,
             EllaPayload::FrameRelay { .. } => EVT_ELLA_RELAY_FRAME_RELAY,
-            EllaPayload::HistoryPrefetch { .. } => EVT_ELLA_RELAY_HISTORY_PREFETCH,
-            EllaPayload::HistorySend { .. } => EVT_ELLA_RELAY_HISTORY_SEND,
-            EllaPayload::SegmentFetch { .. } => EVT_ELLA_RELAY_SEGMENT_FETCH,
-            EllaPayload::RelayError { .. } => EVT_ELLA_RELAY_NODE_ERROR,
+            EllaPayload::HistoryPrefetch(_) => EVT_ELLA_RELAY_HISTORY_PREFETCH,
+            EllaPayload::HistorySend(_) => EVT_ELLA_RELAY_HISTORY_SEND,
+            EllaPayload::SegmentFetch(_) => EVT_ELLA_RELAY_SEGMENT_FETCH,
+            EllaPayload::RelayError(_) => EVT_ELLA_RELAY_NODE_ERROR,
         }
     }
 
@@ -8390,7 +8402,7 @@ mod tests {
         ella_evt(
             ts,
             0,
-            EllaPayload::RelayError {
+            EllaPayload::RelayError(Box::new(RelayErrorData {
                 code,
                 instance_id: 0,
                 channel_id: 0,
@@ -8399,7 +8411,7 @@ mod tests {
                 message_type: 0,
                 subscriber_address: String::new(),
                 subscriber_port: 0,
-            },
+            })),
         )
     }
 
@@ -9189,7 +9201,7 @@ mod tests {
 
     fn ella_sub_event(session_id: u64, payload: EllaPayload) -> EllaEvent {
         let event_id = match payload {
-            EllaPayload::SubscriberJoin { .. } => EVT_ELLA_RELAY_SUBSCRIBER_JOINED,
+            EllaPayload::SubscriberJoin(_) => EVT_ELLA_RELAY_SUBSCRIBER_JOINED,
             _ => EVT_ELLA_RELAY_SUBSCRIBER_LEAVE,
         };
         EllaEvent {
@@ -9206,7 +9218,7 @@ mod tests {
     fn ella_join(session_id: u64, replay: bool) -> EllaEvent {
         ella_sub_event(
             session_id,
-            EllaPayload::SubscriberJoin {
+            EllaPayload::SubscriberJoin(Box::new(SubscriberJoinData {
                 instance_id: 0,
                 sub_id: 1,
                 client_id: 1,
@@ -9216,7 +9228,7 @@ mod tests {
                 pending_ms: 0,
                 replay,
                 pbcid: String::new(),
-            },
+            })),
         )
     }
 
@@ -11034,7 +11046,7 @@ mod tests {
         ella_evt(
             ts,
             1,
-            EllaPayload::SubscriberJoin {
+            EllaPayload::SubscriberJoin(Box::new(SubscriberJoinData {
                 instance_id: inst,
                 sub_id,
                 client_id: 1,
@@ -11044,7 +11056,7 @@ mod tests {
                 pending_ms: 0,
                 replay,
                 pbcid: String::new(),
-            },
+            })),
         )
     }
 

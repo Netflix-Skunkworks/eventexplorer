@@ -78,7 +78,7 @@ fn ella_synthetic_decodes_channel_layer() {
     assert!(ella
         .events
         .iter()
-        .any(|e| matches!(e.payload, EllaPayload::RelayError { .. })));
+        .any(|e| matches!(e.payload, EllaPayload::RelayError(_))));
     assert!(ella
         .events
         .iter()
@@ -167,7 +167,7 @@ fn fanout_node_provider_and_five_u32_count() {
     assert!(ella
         .events
         .iter()
-        .any(|e| matches!(e.payload, EllaPayload::RelayError { .. })));
+        .any(|e| matches!(e.payload, EllaPayload::RelayError(_))));
 
     let plot = build_ella_relay_plot(&ella, 0);
     assert!(!plot.aggregated);
