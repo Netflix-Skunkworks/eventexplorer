@@ -397,8 +397,8 @@ pub fn compute_cpu_usage_bins_for_cpus(
     // pick `reference_freq_mhz` when `CPU_INFO.freq_max_mhz` is absent.
     const FREQ_BUCKET_MHZ: u32 = 50;
     const FREQ_REF_MIN_BUCKET_SHARE: f64 = 0.001;
-    let mut freq_hist: std::collections::HashMap<u32, (u32, u64)> =
-        std::collections::HashMap::new();
+    // Indexed by bucket; 50 MHz buckets keep this small.
+    let mut freq_hist: Vec<(u32, u64)> = Vec::new();
     for s in samples {
         let off_us = s.ts.saturating_sub(t0);
         let bin = (off_us / bin_us) as usize;
@@ -417,8 +417,11 @@ pub fn compute_cpu_usage_bins_for_cpus(
             if let Some(freq_mhz) = s.freq_mhz {
                 freq_sum[bin] += freq_mhz as f64;
                 freq_count[bin] += 1;
-                let bucket = freq_mhz as u32 / FREQ_BUCKET_MHZ;
-                let entry = freq_hist.entry(bucket).or_insert((0, 0));
+                let bucket = (freq_mhz as u32 / FREQ_BUCKET_MHZ) as usize;
+                if bucket >= freq_hist.len() {
+                    freq_hist.resize(bucket + 1, (0, 0));
+                }
+                let entry = &mut freq_hist[bucket];
                 entry.0 += 1;
                 entry.1 += freq_mhz as u64;
             }
@@ -428,19 +431,16 @@ pub fn compute_cpu_usage_bins_for_cpus(
     // ≥0.1 % of busy freq-valid samples (the capture's sustained
     // ceiling). If every bucket is below the floor, use the highest
     // bucket that exists.
-    let hist_reference: Option<u16> = if freq_hist.is_empty() {
-        None
-    } else {
-        let total_n: u32 = freq_hist.values().map(|&(c, _)| c).sum();
+    let hist_reference: Option<u16> = {
+        let total_n: u32 = freq_hist.iter().map(|&(c, _)| c).sum();
         let min_count = ((total_n as f64) * FREQ_REF_MIN_BUCKET_SHARE)
             .ceil()
             .max(1.0) as u32;
-        freq_hist
-            .iter()
-            .filter(|(_, &(c, _))| c >= min_count)
-            .max_by_key(|(&bucket, _)| bucket)
-            .or_else(|| freq_hist.iter().max_by_key(|(&bucket, _)| bucket))
-            .map(|(_, &(count, sum))| (sum / count as u64) as u16)
+        let occupied = || freq_hist.iter().rev().filter(|&&(c, _)| c > 0);
+        occupied()
+            .find(|&&(c, _)| c >= min_count)
+            .or_else(|| occupied().next())
+            .map(|&(count, sum)| (sum / count as u64) as u16)
     };
     let reference_freq_mhz = rated_freq_mhz.filter(|&f| f > 0).or(hist_reference);
     let freq_scale = reference_freq_mhz.map(|reference| {

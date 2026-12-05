@@ -765,6 +765,14 @@ fn bin_index_in_window(ts_s: f64, vx0: f64, vx1: f64, nbins: usize) -> Option<us
     Some(i.min(nbins - 1))
 }
 
+/// The part of a `ts_s`-sorted slice inside `[vx0, vx1]`, the same
+/// range [`bin_index_in_window`] accepts.
+fn in_window<T>(v: &[T], ts: impl Fn(&T) -> f64, vx0: f64, vx1: f64) -> &[T] {
+    let lo = v.partition_point(|e| ts(e) < vx0);
+    let hi = v.partition_point(|e| ts(e) <= vx1).max(lo);
+    &v[lo..hi]
+}
+
 fn bin_centers(vx0: f64, vx1: f64, nbins: usize) -> Vec<f64> {
     let w = (vx1 - vx0) / nbins as f64;
     (0..nbins).map(|i| vx0 + (i as f64 + 0.5) * w).collect()
@@ -805,8 +813,9 @@ pub fn nginx_latency_mean_bins(
     nbins: usize,
 ) -> Vec<NginxNamedSeries> {
     let ms = |s: &NginxLatencySample| (s.ts_s, s.latency_s * 1000.0);
+    let latencies = in_window(&agg.latencies, |s| s.ts_s, vx0, vx1);
     let small = nginx_mean_bins(
-        agg.latencies
+        latencies
             .iter()
             .filter(|s| s.bytes_sent.is_some_and(|b| b < NGINX_SMALL_RESP_BYTES))
             .map(ms),
@@ -815,7 +824,7 @@ pub fn nginx_latency_mean_bins(
         nbins,
     );
     let rest = nginx_mean_bins(
-        agg.latencies
+        latencies
             .iter()
             .filter(|s| !s.bytes_sent.is_some_and(|b| b < NGINX_SMALL_RESP_BYTES))
             .map(ms),
@@ -866,25 +875,26 @@ pub fn nginx_status_bins(
         .collect();
     keys.sort();
     keys.dedup();
+    let mut counts = vec![vec![0u64; nbins]; keys.len()];
+    for c in in_window(completions, |c| c.ts_s, vx0, vx1) {
+        let Some(k) =
+            NginxStatusClass::of(c.status).and_then(|cls| keys.iter().position(|&k| k == cls))
+        else {
+            continue;
+        };
+        if let Some(i) = bin_index_in_window(c.ts_s, vx0, vx1, nbins) {
+            counts[k][i] += 1;
+        }
+    }
     keys.into_iter()
-        .map(|class| {
-            let mut counts = vec![0u64; nbins];
-            for c in completions {
-                if NginxStatusClass::of(c.status) != Some(class) {
-                    continue;
-                }
-                if let Some(i) = bin_index_in_window(c.ts_s, vx0, vx1, nbins) {
-                    counts[i] += 1;
-                }
-            }
-            NginxNamedSeries {
-                label: class.label().to_string(),
-                data: centers
-                    .iter()
-                    .zip(&counts)
-                    .map(|(&x, &n)| [x, n as f64 / width])
-                    .collect(),
-            }
+        .zip(counts)
+        .map(|(class, counts)| NginxNamedSeries {
+            label: class.label().to_string(),
+            data: centers
+                .iter()
+                .zip(&counts)
+                .map(|(&x, &n)| [x, n as f64 / width])
+                .collect(),
         })
         .collect()
 }
@@ -907,19 +917,22 @@ fn nginx_sample_status_bins(
     }
     let centers = bin_centers(vx0, vx1, nbins);
     let labels = ["1xx", "2xx", "3xx", "4xx", "5xx", "other"];
+    let mut by_class = vec![vec![0u64; nbins]; labels.len()];
+    let mut any = [0u64; 6];
+    for s in in_window(samples, |s| s.ts_s, vx0, vx1) {
+        if let Some(i) = bin_index_in_window(s.ts_s, vx0, vx1, nbins) {
+            for cls in 0..labels.len() {
+                by_class[cls][i] += s.resp[cls];
+                any[cls] += s.resp[cls];
+            }
+        }
+    }
     labels
         .iter()
+        .zip(by_class)
         .enumerate()
-        .filter_map(|(cls, label)| {
-            let mut counts = vec![0u64; nbins];
-            let mut any = 0u64;
-            for s in samples {
-                if let Some(i) = bin_index_in_window(s.ts_s, vx0, vx1, nbins) {
-                    counts[i] += s.resp[cls];
-                    any += s.resp[cls];
-                }
-            }
-            if any == 0 {
+        .filter_map(|(cls, (label, counts))| {
+            if any[cls] == 0 {
                 return None;
             }
             Some(NginxNamedSeries {
@@ -951,7 +964,7 @@ pub fn nginx_bytes_gbps_bins(
     }
     let mut bytes = vec![0u64; nbins];
     if !agg.samples.is_empty() {
-        for s in &agg.samples {
+        for s in in_window(&agg.samples, |s| s.ts_s, vx0, vx1) {
             if let Some(i) = bin_index_in_window(s.ts_s, vx0, vx1, nbins) {
                 bytes[i] = bytes[i].saturating_add(s.bytes_sent);
             }
@@ -960,7 +973,7 @@ pub fn nginx_bytes_gbps_bins(
         if agg.completions.is_empty() {
             return Vec::new();
         }
-        for c in &agg.completions {
+        for c in in_window(&agg.completions, |c| c.ts_s, vx0, vx1) {
             if let Some(i) = bin_index_in_window(c.ts_s, vx0, vx1, nbins) {
                 bytes[i] = bytes[i].saturating_add(c.bytes_sent);
             }

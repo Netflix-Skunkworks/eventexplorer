@@ -212,10 +212,9 @@ impl EventExplorerApp {
         let [(n_small, sum_small), (n_rest, sum_rest)] =
             *state.latency_means.get(vx0, vx1, 0, || {
                 let mut means = [(0u64, 0.0f64); 2];
-                for s in &agg.latencies {
-                    if s.ts_s < vx0 || s.ts_s > vx1 {
-                        continue;
-                    }
+                let lo = agg.latencies.partition_point(|s| s.ts_s < vx0);
+                let hi = agg.latencies.partition_point(|s| s.ts_s <= vx1).max(lo);
+                for s in &agg.latencies[lo..hi] {
                     let small = s
                         .bytes_sent
                         .is_some_and(|b| b < analysis::NGINX_SMALL_RESP_BYTES);
