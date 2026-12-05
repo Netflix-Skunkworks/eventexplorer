@@ -414,6 +414,18 @@ pub struct EllaChannelViewState {
     pub(crate) plot_draft: PlotLayout,
     pub(crate) needs_legend_init: bool,
     pub(crate) object_pct: analysis::EllaObjectPercentile,
+    /// Object and Frame Timeline spans for the `object_pct` they were
+    /// built for, plus whether any copy came from an external relay.
+    object_spans: Option<(
+        analysis::EllaObjectPercentile,
+        Vec<analysis::EllaObjectSpan>,
+        bool,
+    )>,
+    frame_spans: Option<(
+        analysis::EllaObjectPercentile,
+        Vec<analysis::EllaFrameSpan>,
+        bool,
+    )>,
     /// Background plot-data + caption compute; `Some` while it runs.
     pub(crate) pending: Option<mpsc::Receiver<(analysis::EllaChannelPlotData, String)>>,
 }
@@ -993,9 +1005,11 @@ fn draw_object_id_strip(
             depth[lane] = depth[lane].max(sub.get(si).copied().unwrap_or(0) + 1);
         }
     }
+    let width_px = ui.available_width();
     let resp = plot.show(ui, |plot_ui| {
         plot_ui.set_plot_bounds(PlotBounds::from_min_max([x_lo, 0.0], [x_hi, n_lanes]));
         plot_ui.set_auto_bounds(egui::Vec2b::new(false, false));
+        let mut bars = TimelineBars::new(x_lo, x_hi, width_px);
         for (si, s) in spans.iter().enumerate() {
             let Some(lane) = lanes.iter().position(|&k| {
                 k == analysis::object_timeline_lane(prof, s.provider_id, s.instance_id)
@@ -1016,9 +1030,9 @@ fn draw_object_id_strip(
             if x1 <= x0 {
                 continue;
             }
-            let pts = PlotPoints::new(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
-            plot_ui.polygon(Polygon::new(pts).fill_color(fill).stroke(Stroke::NONE));
+            bars.push(x0, x1, y0, y1, fill);
         }
+        bars.draw(plot_ui);
     });
     if let Some(data_x) = cursor.panel(resp.response.rect, &resp.transform, true) {
         let data_y = resp
@@ -1105,6 +1119,60 @@ fn object_bar_y(lane: usize, sub: u32, depth: u32) -> (f64, f64) {
     let y0 = top + sub as f64 * h + pad;
     let y1 = top + (sub as f64 + 1.0) * h - pad;
     (y0, y1.max(y0 + 0.02))
+}
+
+/// Timeline bars for one plot, thinned to what can show at the plot's
+/// pixel width. Touching bars of one colour in a row merge, and a bar
+/// narrower than a pixel is drawn only if no bar of its colour has
+/// already filled that pixel column of its row.
+struct TimelineBars {
+    x_lo: f64,
+    min_dx: f64,
+    open: rustc_hash::FxHashMap<(u64, u64, Color32), [f64; 2]>,
+    seen: rustc_hash::FxHashSet<(u64, u64, Color32, i64)>,
+    done: Vec<([f64; 4], Color32)>,
+}
+
+impl TimelineBars {
+    fn new(x_lo: f64, x_hi: f64, width_px: f32) -> Self {
+        Self {
+            x_lo,
+            min_dx: (x_hi - x_lo) / f64::from(width_px.max(1.0)),
+            open: Default::default(),
+            seen: Default::default(),
+            done: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, x0: f64, x1: f64, y0: f64, y1: f64, fill: Color32) {
+        let row = (y0.to_bits(), y1.to_bits(), fill);
+        if x1 - x0 < self.min_dx {
+            let col = ((x0 - self.x_lo) / self.min_dx).floor() as i64;
+            if self.seen.insert((row.0, row.1, fill, col)) {
+                self.done.push(([x0, x1, y0, y1], fill));
+            }
+            return;
+        }
+        if let Some(cur) = self.open.get_mut(&row) {
+            if x0 >= cur[0] && x0 <= cur[1] {
+                cur[1] = cur[1].max(x1);
+                return;
+            }
+            self.done.push(([cur[0], cur[1], y0, y1], fill));
+        }
+        self.open.insert(row, [x0, x1]);
+    }
+
+    fn draw(mut self, plot_ui: &mut egui_plot::PlotUi) {
+        for ((y0, y1, fill), x) in std::mem::take(&mut self.open) {
+            self.done
+                .push(([x[0], x[1], f64::from_bits(y0), f64::from_bits(y1)], fill));
+        }
+        for ([x0, x1, y0, y1], fill) in self.done {
+            let pts = PlotPoints::new(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+            plot_ui.polygon(Polygon::new(pts).fill_color(fill).stroke(Stroke::NONE));
+        }
+    }
 }
 
 fn draw_frame_id_strip(
@@ -1203,9 +1271,11 @@ fn draw_frame_id_strip(
             depth[lane] = depth[lane].max(sub.get(si).copied().unwrap_or(0) + 1);
         }
     }
+    let width_px = ui.available_width();
     let resp = plot.show(ui, |plot_ui| {
         plot_ui.set_plot_bounds(PlotBounds::from_min_max([x_lo, 0.0], [x_hi, n_lanes]));
         plot_ui.set_auto_bounds(egui::Vec2b::new(false, false));
+        let mut bars = TimelineBars::new(x_lo, x_hi, width_px);
         for (si, s) in spans.iter().enumerate() {
             let Some(lane) = lanes.iter().position(|&k| {
                 k == analysis::object_timeline_lane(prof, s.provider_id, s.instance_id)
@@ -1222,9 +1292,9 @@ fn draw_frame_id_strip(
             if x1 <= x0 {
                 continue;
             }
-            let pts = PlotPoints::new(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
-            plot_ui.polygon(Polygon::new(pts).fill_color(fill).stroke(Stroke::NONE));
+            bars.push(x0, x1, y0, y1, fill);
         }
+        bars.draw(plot_ui);
     });
     if let Some(data_x) = cursor.panel(resp.response.rect, &resp.transform, true) {
         let data_y = resp
@@ -1585,6 +1655,8 @@ impl EllaChannelViewState {
             plot_draft: default_layout(PlotCatalogKind::EllaChannel),
             needs_legend_init: true,
             object_pct: analysis::EllaObjectPercentile::Median,
+            object_spans: None,
+            frame_spans: None,
             pending,
         }
     }
@@ -2444,6 +2516,8 @@ impl EventExplorerApp {
         if let Some((data, caption)) = landed {
             let ch = &mut self.open_ella_channels[idx];
             ch.data = data;
+            ch.object_spans = None;
+            ch.frame_spans = None;
             ch.caption = caption;
             ch.pending = None;
             ui.ctx().request_repaint();
@@ -2650,16 +2724,21 @@ impl EventExplorerApp {
                             );
                         }
                         PlotId::EllaObjectId => {
-                            let pct = self.open_ella_channels[idx].object_pct;
-                            let spans = analysis::object_spans_at_percentile(
-                                &self.ella_profile,
-                                &self.open_ella_channels[idx].data.object_span_copies,
-                                pct,
-                            );
-                            let has_external = analysis::object_has_external_relay(
-                                &self.ella_profile,
-                                &self.open_ella_channels[idx].data.object_span_copies,
-                            );
+                            let ch = &mut self.open_ella_channels[idx];
+                            let pct = ch.object_pct;
+                            if ch.object_spans.as_ref().is_none_or(|(p, _, _)| *p != pct) {
+                                let copies = &ch.data.object_span_copies;
+                                ch.object_spans = Some((
+                                    pct,
+                                    analysis::object_spans_at_percentile(
+                                        &self.ella_profile,
+                                        copies,
+                                        pct,
+                                    ),
+                                    analysis::object_has_external_relay(&self.ella_profile, copies),
+                                ));
+                            }
+                            let (_, spans, has_external) = ch.object_spans.take().unwrap();
                             draw_object_id_strip(
                                 ui,
                                 &mut cursor,
@@ -2670,19 +2749,26 @@ impl EventExplorerApp {
                                     .then_some(&mut self.open_ella_channels[idx].object_pct),
                                 &obj_id,
                             );
+                            self.open_ella_channels[idx].object_spans =
+                                Some((pct, spans, has_external));
                         }
                         PlotId::EllaFrameId => {
-                            let pct = self.open_ella_channels[idx].object_pct;
-                            let spans = analysis::frame_spans_at_percentile(
-                                &self.ella_profile,
-                                &self.open_ella_channels[idx].data.frame_spans,
-                                &self.open_ella_channels[idx].data.object_span_copies,
-                                pct,
-                            );
-                            let has_external = analysis::object_has_external_relay(
-                                &self.ella_profile,
-                                &self.open_ella_channels[idx].data.object_span_copies,
-                            );
+                            let ch = &mut self.open_ella_channels[idx];
+                            let pct = ch.object_pct;
+                            if ch.frame_spans.as_ref().is_none_or(|(p, _, _)| *p != pct) {
+                                let copies = &ch.data.object_span_copies;
+                                ch.frame_spans = Some((
+                                    pct,
+                                    analysis::frame_spans_at_percentile(
+                                        &self.ella_profile,
+                                        &ch.data.frame_spans,
+                                        copies,
+                                        pct,
+                                    ),
+                                    analysis::object_has_external_relay(&self.ella_profile, copies),
+                                ));
+                            }
+                            let (_, spans, has_external) = ch.frame_spans.take().unwrap();
                             draw_frame_id_strip(
                                 ui,
                                 &mut cursor,
@@ -2693,6 +2779,8 @@ impl EventExplorerApp {
                                     .then_some(&mut self.open_ella_channels[idx].object_pct),
                                 &frame_tl_id,
                             );
+                            self.open_ella_channels[idx].frame_spans =
+                                Some((pct, spans, has_external));
                         }
                         PlotId::EllaObjectDuration => {
                             draw_channel_series_block(
