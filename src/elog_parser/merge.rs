@@ -682,7 +682,9 @@ fn merge_nginx(dst: &mut NginxProfile, src: NginxProfile) {
         )
         .collect();
     for e in &mut events {
-        if let NginxPayload::Sample { extra, .. } = &mut e.payload {
+        if let NginxPayload::Sample { extra, .. } | NginxPayload::Counters { extra } =
+            &mut e.payload
+        {
             for (idx, _) in extra.iter_mut() {
                 *idx = remap.get(*idx as usize).copied().unwrap_or(*idx);
             }
@@ -821,6 +823,8 @@ fn merge_nginx_conn(dst: &mut NginxConnInfo, src: NginxConnInfo) {
         server_port,
         flags,
         close_reason,
+        close_errno,
+        close_err_source,
         requests,
         bytes_sent,
         duration_ms,
@@ -843,6 +847,8 @@ fn merge_nginx_conn(dst: &mut NginxConnInfo, src: NginxConnInfo) {
     if end_ts.is_some() {
         dst.end_ts = end_ts;
         dst.close_reason = close_reason;
+        dst.close_errno = close_errno;
+        dst.close_err_source = close_err_source;
         dst.requests = requests;
         dst.bytes_sent = bytes_sent;
         dst.duration_ms = duration_ms;

@@ -36,6 +36,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   counts in `nginxdiag`. The `NGINX_SAMPLE` `cache_*` and `lock_wait*`
   counters no longer show as undecoded schema fields.
 
+- nginx restructured schema (2026-12-06 review). Events are matched by
+  schema name, so `UPSTREAM_ATTEMPT_*` at 700/701 and `REQUEST_MESSAGE`
+  at 5 decode, and captures with the earlier layouts still do. The
+  `UPSTREAM_SAMPLE` / `CONN_SAMPLE` / `DISK_SAMPLE` / `LOOP_SAMPLE` /
+  `CACHE_SAMPLE` counters feed the same System-tab plots and
+  `nginxdiag` / `nginxstats` totals as the old `NGINX_SAMPLE` fields;
+  `conn_active` is a gauge that reads 0 for a flush whose sample was
+  skipped, and `loop_work_us_max` is drawn in ms. `CONN_END`
+  `sys_errno` / `err_source` show in `nginxconns` (new `error` column),
+  `nginxevents`, the Connection info panel and the `nginxdiag`
+  close-reason mix (`PEER_CLOSED (RECV errno=54)`). Also decoded:
+  `SENDFILE_ERROR` kind `SSL`, `DB_REOPEN_FAIL` (a `db reloads` section
+  in `nginxdiag`), `WORKER_STALL.prev_func`, and the renamed
+  `REQUEST_DONE` fields (`sendfile_busy`, `upstream_attempts`, …).
+
 ### Fixed
 
 - nginx: decode `AIO_SYNC_FALLBACK` at 403 (601 in older drafts; events

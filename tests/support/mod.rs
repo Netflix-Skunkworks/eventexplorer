@@ -3297,19 +3297,21 @@ pub fn synthetic_elog_mem() -> Vec<u8> {
 // ---------------------------------------------------------------------------
 // nginx captures carrying the real firmware decode blobs.
 //
-// `nginx_schema_v1.edb` / `nginx_schema_v2.edb` / `nginx_schema_v3.edb`
-// are the `EDB1` images `eventlog_gen.awk` emits for
-// `nginx_eventlog_schema.src` at three firmware changes: packed structs
-// with varlen `uri`/`msg`/`peer`; the connection/TLS/disk diagnostics
-// events; then the NCD-10222 integration build (upstream attempts with a
-// fill-session copy, AIO_SYNC_FALLBACK at 403, 29-field NGINX_SAMPLE,
-// CACHE_LOOKUP flags).
+// `nginx_schema_v1.edb` … `nginx_schema_v4.edb` are the `EDB1` images
+// `eventlog_gen.awk` emits for `nginx_eventlog_schema.src` at four
+// firmware changes: packed structs with varlen `uri`/`msg`/`peer`; the
+// connection/TLS/disk diagnostics events; the NCD-10222 integration
+// build (upstream attempts with a fill-session copy, AIO_SYNC_FALLBACK at
+// 403, 29-field NGINX_SAMPLE, CACHE_LOOKUP flags); then the 2026-12-06
+// review's restructure (per-keyword id ranges, UPSTREAM_ATTEMPT_* at
+// 700/701, per-subsystem *_SAMPLE events, CONN_END errno, DB_REOPEN_FAIL).
 // Payloads below are packed to match.
 // ---------------------------------------------------------------------------
 
 pub const NGINX_BLOB_V1: &[u8] = include_bytes!("nginx_schema_v1.edb");
 pub const NGINX_BLOB_V2: &[u8] = include_bytes!("nginx_schema_v2.edb");
 pub const NGINX_BLOB_V3: &[u8] = include_bytes!("nginx_schema_v3.edb");
+pub const NGINX_BLOB_V4: &[u8] = include_bytes!("nginx_schema_v4.edb");
 pub const NGINX_SCHEMA_PID: u16 = 30;
 
 /// Little-endian packed payload builder (C `__packed` layout).

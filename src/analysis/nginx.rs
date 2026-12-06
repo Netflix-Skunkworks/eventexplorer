@@ -36,7 +36,7 @@ pub struct NginxRequestListRow {
     pub event_count: usize,
     /// Cache status name, "" when no cache lookup was logged.
     pub cache: String,
-    pub upstream_tries: u8,
+    pub upstream_tries: u16,
     /// `REQUEST_DONE` flags as `A|B`.
     pub flags: String,
     pub err_status: Option<u16>,
@@ -88,11 +88,17 @@ fn request_cache_name(r: &NginxRequestInfo) -> &'static str {
 }
 
 /// Upstream attempts from REQUEST_DONE, else the attempts logged.
-fn request_upstream_tries(r: &NginxRequestInfo) -> u8 {
+fn request_upstream_tries(r: &NginxRequestInfo) -> u16 {
     r.detail
         .map(|d| d.upstream_tries)
         .filter(|&t| t != 0)
-        .unwrap_or_else(|| r.upstream.iter().filter(|a| !a.subrequest).count().min(255) as u8)
+        .unwrap_or_else(|| {
+            r.upstream
+                .iter()
+                .filter(|a| !a.subrequest)
+                .count()
+                .min(u16::MAX as usize) as u16
+        })
 }
 
 /// Build the request-list rows, one per HTTP request, sorted by start.
@@ -222,7 +228,7 @@ pub struct NginxReqSpan {
     pub cache_status: u8,
     /// `CACHE_LOOKUP` flags, 0 when none.
     pub cache_flags: u8,
-    pub upstream_tries: u8,
+    pub upstream_tries: u16,
     pub done_flags: u16,
     pub busy_defer_ms: u32,
     pub aio_wait_ms: u32,
@@ -389,7 +395,8 @@ pub enum NginxCounterKind {
     Rate,
     /// Largest value in the interval (`*_max`, `loop_max_ms`).
     Max,
-    /// Level at the end of the interval (`conns_open`); summed over workers.
+    /// Level at the end of the interval (`conns_open`, `conn_active`);
+    /// summed over workers.
     Gauge,
 }
 
@@ -397,7 +404,7 @@ impl NginxCounterKind {
     pub fn of(name: &str) -> Self {
         if name.contains("_max") || name.starts_with("max_") {
             Self::Max
-        } else if name.ends_with("_open") {
+        } else if name.ends_with("_open") || name.ends_with("_active") {
             Self::Gauge
         } else {
             Self::Rate
@@ -465,12 +472,15 @@ pub struct NginxCounterPoint {
     pub value: u64,
 }
 
-/// One `NGINX_SAMPLE` counter across every worker, sorted by time.
+/// One `NGINX_SAMPLE` / `*_SAMPLE` counter across every worker, sorted
+/// by time.
 #[derive(Debug, Clone)]
 pub struct NginxCounterSeries {
     pub name: String,
     pub kind: NginxCounterKind,
     pub group: NginxCounterGroup,
+    /// Plotted value per raw unit: 0.001 for a `_us` counter drawn in ms.
+    pub scale: f64,
     pub points: Vec<NginxCounterPoint>,
     /// Gauges only: the all-worker total as a step series.
     pub total: Vec<[f64; 2]>,
@@ -496,15 +506,35 @@ fn build_nginx_counters(prof: &NginxProfile, t0_us: u64) -> Vec<NginxCounterSeri
             name: name.clone(),
             kind: NginxCounterKind::of(name),
             group: NginxCounterGroup::of(name),
+            scale: if name.contains("_us") && NginxCounterGroup::of(name).unit() == "ms" {
+                0.001
+            } else {
+                1.0
+            },
             points: Vec::new(),
             total: Vec::new(),
         })
         .collect();
+    // NGINX_SAMPLE times per worker, and the series a `*_SAMPLE` carries.
+    let mut flushes: FxHashMap<u16, Vec<f64>> = FxHashMap::default();
+    let mut skippable = vec![false; out.len()];
     for e in &prof.events {
-        let NginxPayload::Sample { extra, .. } = &e.payload else {
-            continue;
-        };
         let ts_s = e.ts.saturating_sub(t0_us) as f64 / 1_000_000.0;
+        let extra = match &e.payload {
+            NginxPayload::Sample { extra, .. } => {
+                flushes.entry(e.provider_id).or_default().push(ts_s);
+                extra
+            }
+            NginxPayload::Counters { extra } => {
+                for &(idx, _) in extra {
+                    if let Some(s) = skippable.get_mut(idx as usize) {
+                        *s = true;
+                    }
+                }
+                extra
+            }
+            _ => continue,
+        };
         for &(idx, value) in extra {
             if let Some(series) = out.get_mut(idx as usize) {
                 series.points.push(NginxCounterPoint {
@@ -514,6 +544,15 @@ fn build_nginx_counters(prof: &NginxProfile, t0_us: u64) -> Vec<NginxCounterSeri
                 });
             }
         }
+    }
+    for (series, _) in out
+        .iter_mut()
+        .zip(&skippable)
+        .filter(|(s, &skip)| skip && s.kind == NginxCounterKind::Gauge)
+    {
+        series
+            .points
+            .extend(skipped_gauge_zeros(&series.points, &flushes));
     }
     for series in &mut out {
         series.points.sort_by(|a, b| a.ts_s.total_cmp(&b.ts_s));
@@ -529,6 +568,43 @@ fn build_nginx_counters(prof: &NginxProfile, t0_us: u64) -> Vec<NginxCounterSeri
     }
     out.retain(|s| !s.points.is_empty());
     out
+}
+
+/// A `*_SAMPLE` is skipped for an interval where all its counts are 0,
+/// so a gauge it carries was 0 at a worker's flush (its NGINX_SAMPLE)
+/// with no sample nearby. Zero points for those flushes, after a nonzero
+/// value.
+fn skipped_gauge_zeros(
+    points: &[NginxCounterPoint],
+    flushes: &FxHashMap<u16, Vec<f64>>,
+) -> Vec<NginxCounterPoint> {
+    const NEAR_S: f64 = 0.1;
+    let mut zeros = Vec::new();
+    for (&provider_id, times) in flushes {
+        let mut pts: Vec<(f64, u64)> = points
+            .iter()
+            .filter(|p| p.provider_id == provider_id)
+            .map(|p| (p.ts_s, p.value))
+            .collect();
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut j, mut last) = (0, 0);
+        for &f in times {
+            while j < pts.len() && pts[j].0 < f - NEAR_S {
+                last = pts[j].1;
+                j += 1;
+            }
+            let near = j < pts.len() && pts[j].0 <= f + NEAR_S;
+            if !near && last != 0 {
+                zeros.push(NginxCounterPoint {
+                    ts_s: f,
+                    provider_id,
+                    value: 0,
+                });
+                last = 0;
+            }
+        }
+    }
+    zeros
 }
 
 /// One counter binned over `[vx0, vx1]`: per-second rate, per-bin max,
@@ -556,8 +632,8 @@ pub fn nginx_counter_bins(
         }
     }
     let scale = match series.kind {
-        NginxCounterKind::Rate => 1.0 / width,
-        _ => 1.0,
+        NginxCounterKind::Rate => series.scale / width,
+        _ => series.scale,
     };
     bin_centers(vx0, vx1, nbins)
         .into_iter()
@@ -581,7 +657,11 @@ pub fn nginx_counter_group_bins(
         .filter_map(|s| {
             let data = nginx_counter_bins(s, vx0, vx1, nbins);
             data.iter().any(|p| p[1] != 0.0).then(|| NginxNamedSeries {
-                label: s.name.clone(),
+                label: if s.scale == 1.0 {
+                    s.name.clone()
+                } else {
+                    format!("{} (ms)", s.name)
+                },
                 data,
             })
         })
@@ -810,7 +890,7 @@ pub struct NginxStall {
     pub stall_ms: u32,
     /// `file:line (func)`.
     pub at: String,
-    /// `file:line` of the previous checkpoint.
+    /// `file:line (func)` of the previous checkpoint.
     pub since: String,
 }
 
@@ -852,6 +932,11 @@ pub struct NginxDiagSummary {
     pub aio_sync_read_us: u64,
     pub aio_sync_read_us_max: u32,
     pub stalls: Vec<NginxStall>,
+    /// CDB reload failures by `file step errno=N`.
+    pub db_reopen_failures: NginxCounts,
+    pub db_reopens: u64,
+    /// Slowest successful reload, open + init.
+    pub db_reopen_us_max: u32,
     pub messages: NginxCounts,
 }
 
@@ -891,8 +976,8 @@ pub fn build_nginx_diag_summary(prof: &NginxProfile, t0_us: u64) -> NginxDiagSum
             continue;
         }
         out.connections += 1;
-        if let Some(r) = &c.close_reason {
-            *close.entry(r.clone()).or_default() += 1;
+        if let Some(r) = c.close_detail() {
+            *close.entry(r).or_default() += 1;
         }
         if let Some(t) = &c.tls {
             out.tls_handshakes += 1;
@@ -985,6 +1070,7 @@ pub fn build_nginx_diag_summary(prof: &NginxProfile, t0_us: u64) -> NginxDiagSum
     }
 
     let mut sf_err: FxHashMap<String, u64> = FxHashMap::default();
+    let mut db_fail: FxHashMap<String, u64> = FxHashMap::default();
     for e in &prof.events {
         match &e.payload {
             NginxPayload::SendfileBusyDefer { delay_ms, .. } => {
@@ -1010,14 +1096,44 @@ pub fn build_nginx_diag_summary(prof: &NginxProfile, t0_us: u64) -> NginxDiagSum
                 prev_file,
                 prev_line,
                 func,
+                prev_func,
             } => out.stalls.push(NginxStall {
                 ts_s: rel(e.ts),
                 provider_id: e.provider_id,
                 tid: e.tid,
                 stall_ms: *stall_ms,
                 at: format!("{file}:{line} ({func})"),
-                since: format!("{prev_file}:{prev_line}"),
+                since: if prev_func.is_empty() {
+                    format!("{prev_file}:{prev_line}")
+                } else {
+                    format!("{prev_file}:{prev_line} ({prev_func})")
+                },
             }),
+            NginxPayload::DbReopen {
+                open_us,
+                init_us,
+                failed,
+                file,
+                ..
+            } => {
+                if *failed {
+                    *db_fail.entry(format!("{file} ERROR")).or_default() += 1;
+                } else {
+                    out.db_reopens += 1;
+                    out.db_reopen_us_max =
+                        out.db_reopen_us_max.max(open_us.saturating_add(*init_us));
+                }
+            }
+            NginxPayload::DbReopenFail {
+                step,
+                sys_errno,
+                file,
+                ..
+            } => {
+                *db_fail
+                    .entry(format!("{file} {step} errno={sys_errno}"))
+                    .or_default() += 1;
+            }
             _ => {}
         }
     }
@@ -1034,6 +1150,7 @@ pub fn build_nginx_diag_summary(prof: &NginxProfile, t0_us: u64) -> NginxDiagSum
     out.upstream_header_ms = p50_p90_max(ups_header);
     out.upstream_elapsed_ms = p50_p90_max(ups_elapsed);
     out.sendfile_errors = sorted_counts(sf_err);
+    out.db_reopen_failures = sorted_counts(db_fail);
     out.open_failures = sorted_counts(open);
     out.messages = sorted_counts(msgs);
     out

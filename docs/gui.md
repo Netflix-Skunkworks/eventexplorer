@@ -412,9 +412,12 @@ are shown; the rest start hidden, in this catalog order:
   workers, the Time buckets count over the visible window: counts as
   per second (`upstream_*`, `tls_*`, `conn_accepts`, `sendfile_*`,
   `aio_sync_fallbacks`, `kqueue_change_overflow`), `*_max` fields and
-  `loop_max_ms` as the bucket's max in ms, and `conns_open` as the
-  all-worker total. Listed when the capture's schema has counters for
-  that plot. Counters a newer firmware adds show up by name.
+  `loop_max_ms` as the bucket's max in ms (`loop_work_us_max` is
+  converted to ms), and `conns_open` / `conn_active` as the all-worker
+  total. Captures from the restructured schema take these from the
+  per-subsystem `*_SAMPLE` events. Listed when the capture's schema has
+  counters for that plot. Counters a newer firmware adds show up by
+  name.
 - **HTTP Completion Bytes** — `REQUEST_DONE.bytes_sent` as Gb/s
   (same unit as Network TX/RX), the Time buckets count (default 250)
   over the visible window.

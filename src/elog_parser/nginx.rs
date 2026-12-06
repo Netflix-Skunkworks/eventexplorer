@@ -35,24 +35,26 @@ const CLOSE_REASONS: &[&str] = &[
     "HEADER_TIMEOUT",
     "SEND_TIMEOUT",
     "KEEPALIVE_TIMEOUT",
-    "CLIENT_CLOSED",
+    "PEER_CLOSED",
     "LINGERING_TIMEOUT",
     "TLS_FAILED",
     "WORKER_EXIT",
+    "REJECTED",
+];
+const ERR_SOURCES: &[&str] = &[
+    "NONE",
+    "SEND",
+    "RECV",
+    "SSL",
+    "KEVENT_EOF",
+    "FILTER",
+    "OTHER",
 ];
 const TLS_FAIL_KINDS: &[&str] = &["ERROR", "EOF", "REJECTED", "OCSP", "TIMEOUT"];
-const DISK_ERROR_KINDS: &[&str] = &["ERROR", "TRUNCATED"];
+const DISK_ERROR_KINDS: &[&str] = &["ERROR", "TRUNCATED", "SSL"];
+const DB_STEPS: &[&str] = &["OPEN", "FSTAT", "SHORT", "CDB_INIT"];
 const FAS_STATES: &[&str] = &["NONE", "NONEED", "DONE", "ENABLE", "READ", "HEADER", "BODY"];
-const CONNECT_RCS: &[&str] = &[
-    "OK",
-    "ERROR",
-    "AGAIN",
-    "BUSY",
-    "DONE",
-    "DECLINED",
-    "ABORT",
-    "NO_STRIPING",
-];
+const CONNECT_RCS: &[&str] = &["OK", "AGAIN", "BUSY", "DONE", "DECLINED", "ABORT", "OTHER"];
 
 /// Every nginx event this decoder knows, by its schema name.
 pub const NGINX_EVENT_NAMES: &[(u32, &str)] = &[
@@ -61,6 +63,11 @@ pub const NGINX_EVENT_NAMES: &[(u32, &str)] = &[
     (EVT_NGINX_REQUEST_DONE, "REQUEST_DONE"),
     (EVT_NGINX_REQUEST_MESSAGE, "REQUEST_MESSAGE"),
     (EVT_NGINX_SAMPLE, "NGINX_SAMPLE"),
+    (EVT_NGINX_UPSTREAM_SAMPLE, "UPSTREAM_SAMPLE"),
+    (EVT_NGINX_CONN_SAMPLE, "CONN_SAMPLE"),
+    (EVT_NGINX_DISK_SAMPLE, "DISK_SAMPLE"),
+    (EVT_NGINX_LOOP_SAMPLE, "LOOP_SAMPLE"),
+    (EVT_NGINX_CACHE_SAMPLE, "CACHE_SAMPLE"),
     (EVT_NGINX_CONN_START, "CONN_START"),
     (EVT_NGINX_CONN_END, "CONN_END"),
     (EVT_NGINX_TLS_HANDSHAKE_DONE, "TLS_HANDSHAKE_DONE"),
@@ -74,11 +81,13 @@ pub const NGINX_EVENT_NAMES: &[(u32, &str)] = &[
     (EVT_NGINX_UPSTREAM_ATTEMPT_END, "UPSTREAM_ATTEMPT_END"),
     (EVT_NGINX_UPSTREAM_HEADERS, "UPSTREAM_HEADERS"),
     (EVT_NGINX_WORKER_STALL, "WORKER_STALL"),
+    (EVT_NGINX_DB_REOPEN_FAIL, "DB_REOPEN_FAIL"),
     (EVT_NGINX_DB_REOPEN, "DB_REOPEN"),
 ];
 
 /// The id this decoder uses for `event_id`, matched by schema event name
-/// so a renumbered event (AIO_SYNC_FALLBACK 601 -> 403) still decodes.
+/// so a renumbered event (AIO_SYNC_FALLBACK 601 -> 403, UPSTREAM_ATTEMPT_*
+/// 501/502 -> 700/701, REQUEST_MESSAGE 3 -> 5) still decodes.
 /// A schema event with a name this decoder doesn't know maps to
 /// `u32::MAX` and is skipped.
 pub fn nginx_canonical_event_id(schema: Option<&ProviderSchema>, event_id: u32) -> u32 {
@@ -103,8 +112,9 @@ const SAMPLE_BASE_FIELDS: &[&str] = &[
     "bytes_sent",
 ];
 
-/// `NGINX_SAMPLE` integer fields beyond [`SAMPLE_BASE_FIELDS`], in
-/// schema order, with names interned in `prof.sample_fields`.
+/// `NGINX_SAMPLE` integer fields beyond [`SAMPLE_BASE_FIELDS`] (every
+/// field for the other `*_SAMPLE` events), in schema order, with names
+/// interned in `prof.sample_fields`.
 fn sample_extra(
     prof: &mut NginxProfile,
     schema: Option<&ProviderSchema>,
@@ -195,25 +205,35 @@ pub fn ingest_nginx(
             dev: r.has("dev").then(|| r.u64("dev", 14)),
         },
         // request u32, status u16, pad, bytes_sent u64 — 16 bytes.
-        EVT_NGINX_REQUEST_DONE if r.typed() || size >= 16 => NginxPayload::RequestDone {
-            request: r.u32("request", 0),
-            status: r.u16("status", 4),
-            bytes_sent: r.u64("bytes_sent", 8),
-            detail: (r.has("flags") || r.has("busy_events")).then(|| NginxDoneDetail {
-                outcome: r.has("flags"),
-                flags: r.u16("flags", 14),
-                err_status: r.u16("err_status", 16),
-                content_length: r.i64("content_length", 18),
-                request_time_ms: r.u32("request_time_ms", 26),
-                cache_status: r.u8("cache_status", 30),
-                upstream_tries: r.u8("upstream_tries", 31),
-                busy_events: r.u32("busy_events", 32),
-                busy_defer_ms: r.u32("busy_defer_ms", 36),
-                aio_reads: r.u32("aio_reads", 40),
-                aio_wait_ms: r.u32("aio_wait_ms", 44),
-                aio_max_ms: r.u32("aio_max_ms", 48),
-            }),
-        },
+        // #6320/#6324 names first, then the review's renames.
+        EVT_NGINX_REQUEST_DONE if r.typed() || size >= 16 => {
+            let name = |old: &'static str, new: &'static str| if r.has(new) { new } else { old };
+            NginxPayload::RequestDone {
+                request: r.u32("request", 0),
+                status: r.u16("status", 4),
+                bytes_sent: r.u64("bytes_sent", 8),
+                detail: (r.has("flags") || r.has("busy_events") || r.has("sendfile_busy")).then(
+                    || NginxDoneDetail {
+                        outcome: r.has("flags"),
+                        flags: r.u16("flags", 14),
+                        err_status: r.u16("err_status", 16),
+                        content_length: r.i64("content_length", 18),
+                        request_time_ms: r.u32("request_time_ms", 26),
+                        cache_status: r.u8("cache_status", 30),
+                        upstream_tries: if r.has("upstream_attempts") {
+                            r.u16("upstream_attempts", 0)
+                        } else {
+                            r.u8("upstream_tries", 31) as u16
+                        },
+                        busy_events: r.u32(name("busy_events", "sendfile_busy"), 32),
+                        busy_defer_ms: r.u32(name("busy_defer_ms", "sendfile_defer_ms"), 36),
+                        aio_reads: r.u32("aio_reads", 40),
+                        aio_wait_ms: r.u32("aio_wait_ms", 44),
+                        aio_max_ms: r.u32(name("aio_max_ms", "aio_wait_ms_max"), 48),
+                    },
+                ),
+            }
+        }
         EVT_NGINX_REQUEST_MESSAGE if r.typed() || size >= 6 => NginxPayload::RequestMessage {
             request: r.u32("request", 0),
             msg: r.text("msg", 6, 256),
@@ -233,6 +253,18 @@ pub fn ingest_nginx(
                 extra,
             }
         }
+        EVT_NGINX_UPSTREAM_SAMPLE
+        | EVT_NGINX_CONN_SAMPLE
+        | EVT_NGINX_DISK_SAMPLE
+        | EVT_NGINX_LOOP_SAMPLE
+        | EVT_NGINX_CACHE_SAMPLE
+            if r.typed() =>
+        {
+            let end = off.saturating_add(size).min(data.len());
+            NginxPayload::Counters {
+                extra: sample_extra(prof, schema, raw_id, data.get(off..end).unwrap_or(&[])),
+            }
+        }
         EVT_NGINX_CONN_START if r.typed() || size >= 3 => NginxPayload::ConnStart {
             server_port: r.u16("server_port", 0),
             flags: r.u8("flags", 2),
@@ -242,6 +274,10 @@ pub fn ingest_nginx(
             requests: r.u32("requests", 1),
             bytes_sent: r.u64("bytes_sent", 5),
             duration_ms: r.u32("duration_ms", 13),
+            sys_errno: r.has("sys_errno").then(|| r.i32("sys_errno", 0)),
+            err_source: r
+                .has("err_source")
+                .then(|| enum_str(&r, "err_source", r.u8("err_source", 0) as u32, ERR_SOURCES)),
         },
         EVT_NGINX_TLS_HANDSHAKE_DONE if r.typed() || size >= 71 => {
             NginxPayload::TlsHandshakeDone(NginxTlsInfo {
@@ -336,6 +372,7 @@ pub fn ingest_nginx(
             file: r.cstr("file", 12, 48),
             prev_file: r.cstr("prev_file", 60, 48),
             func: r.cstr("func", 108, 64),
+            prev_func: r.cstr("prev_func", 172, 64),
         },
         EVT_NGINX_AIO_SYNC_FALLBACK if r.typed() || size >= 28 => NginxPayload::AioSyncFallback {
             offset: r.i64("offset", 0),
@@ -360,6 +397,12 @@ pub fn ingest_nginx(
             mtime: r.i64("mtime", 16),
             failed: r.u8("result", 24) != 0,
             file: r.cstr("file", 25, 48),
+        },
+        EVT_NGINX_DB_REOPEN_FAIL if r.typed() => NginxPayload::DbReopenFail {
+            step: enum_str(&r, "step", r.u8("step", 0) as u32, DB_STEPS),
+            sys_errno: r.i32("sys_errno", 0),
+            size: r.i64("size", 0),
+            file: r.cstr("file", 0, 48),
         },
         _ => return false,
     };
@@ -686,9 +729,13 @@ fn apply_to_conn(
             requests,
             bytes_sent,
             duration_ms,
+            sys_errno,
+            err_source,
         } => {
             c.end_ts = Some(ts);
             c.close_reason = Some(reason.clone());
+            c.close_errno = *sys_errno;
+            c.close_err_source = err_source.clone();
             c.requests = *requests;
             c.bytes_sent = *bytes_sent;
             c.duration_ms = *duration_ms;

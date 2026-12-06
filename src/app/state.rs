@@ -5764,7 +5764,7 @@ impl EventExplorerApp {
                                                     ),
                                                 );
                                             }
-                                            if let Some(r) = &c.close_reason {
+                                            if let Some(r) = c.close_detail() {
                                                 row(
                                                     ui,
                                                     "Closed",

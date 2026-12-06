@@ -607,3 +607,308 @@ fn v3_sample_counters_plot_by_group() {
     assert_eq!(open[0].label, "conns_open");
     assert_eq!(open[0].data[0][1], 17.0);
 }
+
+/// One filled request, connection and worker events, as the review's
+/// restructured schema (v4) logs them.
+fn v4_events() -> Vec<NginxSchemaEvent> {
+    let attempt_start = |uri: &str| {
+        Packed::new()
+            .u32(1) // request
+            .u8(0) // subrequest
+            .u16(1) // attempt
+            .u8(1) // connect_rc AGAIN
+            .u16(40000)
+            .i32(3)
+            .u64(FILL)
+            .chars("peer", 16)
+            .chars("10.0.0.9:443", 64)
+            .varlen(uri)
+            .done()
+    };
+    let u32s = |vals: &[u32]| vals.iter().fold(Packed::new(), |p, &v| p.u32(v)).done();
+    let nginx_sample = || (1..=7u64).fold(Packed::new(), |p, v| p.u64(v)).done();
+    vec![
+        (500, CONN, 200, Packed::new().u16(443).u8(1).done()),
+        (1_000, CONN, 0, request_start(1, "/live/s_1.cmfv")),
+        (
+            1_050,
+            CONN,
+            500,
+            Packed::new()
+                .u32(1)
+                .u8(0)
+                .u8(9) // CACHELOCKEXP
+                .u8(1)
+                .u32(1000)
+                .u8(NGINX_CACHE_LOCK_TIMEOUT)
+                .done(),
+        ),
+        (1_100, CONN, 700, attempt_start("")),
+        (1_150, FILL, 200, Packed::new().u16(443).u8(0x05).done()),
+        (1_200, FILL, 700, attempt_start("/live/autofill/1/s_1.cmfv")),
+        (
+            1_300,
+            FILL,
+            701,
+            Packed::new()
+                .u32(1)
+                .u8(0)
+                .u16(1)
+                .u32(0x0400_0000) // TIMEOUT_RECV
+                .u16(0)
+                .i32(2)
+                .i32(-1)
+                .u32(5000)
+                .u64(0)
+                .i64(-1)
+                .i64(-1)
+                .i64(-1)
+                .chars("", 48)
+                .done(),
+        ),
+        (
+            1_400,
+            CONN,
+            2,
+            Packed::new()
+                .u32(1)
+                .u16(504)
+                .u64(0)
+                .u32(3) // sendfile_busy
+                .u32(8) // sendfile_defer_ms
+                .u32(4) // aio_reads
+                .u32(20) // aio_wait_ms
+                .u32(9) // aio_wait_ms_max
+                .u16(NGINX_DONE_HEADER_SENT)
+                .u16(504)
+                .i64(-1)
+                .u32(5000)
+                .u8(9)
+                .u16(300) // upstream_attempts
+                .done(),
+        ),
+        (
+            1_410,
+            CONN,
+            5,
+            Packed::new().u32(1).varlen("upstream timed out").done(),
+        ),
+        (
+            1_420,
+            CONN,
+            401,
+            Packed::new()
+                .u8(2) // SSL
+                .i32(0)
+                .i64(4096)
+                .u64(0x42)
+                .u8(1)
+                .done(),
+        ),
+        (
+            1_450,
+            CONN,
+            201,
+            Packed::new()
+                .u8(7) // PEER_CLOSED
+                .u32(1)
+                .u64(0)
+                .u32(5100)
+                .i32(54) // ECONNRESET
+                .u8(2) // RECV
+                .done(),
+        ),
+        // Flush 1: every sample. Flush 2: CONN_SAMPLE skipped (all 0).
+        (1_500, WORKER, 100, nginx_sample()),
+        (1_500, WORKER, 101, u32s(&[2, 1, 0, 1, 0, 7, 0, 3])),
+        (1_500, WORKER, 102, u32s(&[4, 6, 2, 1])),
+        (1_500, WORKER, 103, u32s(&[5, 2, 1, 0, 30])),
+        (1_500, WORKER, 104, u32s(&[2500, 1])),
+        (1_500, WORKER, 105, u32s(&[10, 1, 1, 2, 1000])),
+        (1_001_500, WORKER, 100, nginx_sample()),
+        (1_001_500, WORKER, 101, u32s(&[1, 0, 0, 0, 0, 3, 0, 0])),
+        (
+            1_600,
+            WORKER,
+            600,
+            Packed::new()
+                .u32(350)
+                .u32(2436)
+                .u32(127)
+                .chars("nflx_shod_variables.c", 48)
+                .chars("nflx_db_file.c", 48)
+                .chars("nflx_shod_variable_next_segment_sizes_json", 64)
+                .chars("nflx_db_file_reopen", 64)
+                .done(),
+        ),
+        (
+            1_700,
+            WORKER,
+            601,
+            Packed::new()
+                .u8(2) // SHORT
+                .i32(0)
+                .i64(100)
+                .chars("ocadb.cdb", 48)
+                .done(),
+        ),
+        (
+            1_800,
+            WORKER,
+            602,
+            Packed::new()
+                .u32(10)
+                .u32(1200)
+                .u64(4096)
+                .i64(1)
+                .chars("ocadb.cdb", 48)
+                .done(),
+        ),
+    ]
+}
+
+#[test]
+fn v4_schema_validates_cleanly() {
+    let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V4, &v4_events());
+    let (nginx, providers) = parse(&bytes);
+    let p = providers.iter().find(|p| p.name == "nginx").unwrap();
+    assert!(
+        p.schema_divergent_events.is_empty(),
+        "{:?}",
+        p.schema_divergent_events
+    );
+    assert!(p.schema_new_fields.is_empty(), "{:?}", p.schema_new_fields);
+    assert_eq!(nginx.events.len(), v4_events().len());
+}
+
+#[test]
+fn v4_renumbered_upstream_and_renamed_done_fields() {
+    let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V4, &v4_events());
+    let (nginx, _) = parse(&bytes);
+    assert_eq!(nginx.requests.len(), 1);
+    let req = &nginx.requests[&(NGINX_SCHEMA_PID, CONN, 1)];
+    let d = req.detail.expect("REQUEST_DONE detail");
+    assert!(d.outcome);
+    assert_eq!(
+        (d.request_time_ms, d.cache_status, d.upstream_tries),
+        (5000, 9, 300)
+    );
+    assert_eq!((d.busy_events, d.busy_defer_ms), (3, 8));
+    assert_eq!((d.aio_reads, d.aio_wait_ms, d.aio_max_ms), (4, 20, 9));
+    assert_eq!(req.messages, ["upstream timed out"]);
+    let c = req.cache.as_ref().unwrap();
+    assert_eq!(c.flags, NGINX_CACHE_LOCK_TIMEOUT);
+
+    assert_eq!(req.upstream.len(), 1);
+    let a = &req.upstream[0];
+    assert_eq!(a.connect_rc, "AGAIN");
+    assert_eq!(a.uri, "/live/autofill/1/s_1.cmfv");
+    assert_eq!((a.ft, a.elapsed_ms), (0x0400_0000, 5000));
+    assert!(a.end_ts.is_some());
+    let fill = &nginx.conns[&(NGINX_SCHEMA_PID, FILL)];
+    assert_eq!(fill.fill_attempts.len(), 1);
+    assert_eq!(fill.fill_attempts[0].client_session, CONN);
+
+    let d = build_nginx_diag_summary(&nginx, CAPTURE_START);
+    assert_eq!(d.upstream_failures, vec![("TIMEOUT_RECV".to_string(), 1)]);
+    assert_eq!((d.cache_lock_holders, d.cache_lock_timeouts), (0, 1));
+    assert_eq!(d.cache_status, vec![("CACHELOCKEXP".to_string(), 1)]);
+}
+
+#[test]
+fn v4_conn_end_errno_sendfile_kind_and_worker_events() {
+    let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V4, &v4_events());
+    let (nginx, _) = parse(&bytes);
+    let conn = &nginx.conns[&(NGINX_SCHEMA_PID, CONN)];
+    assert_eq!(conn.close_reason.as_deref(), Some("PEER_CLOSED"));
+    assert_eq!(conn.close_errno, Some(54));
+    assert_eq!(conn.close_err_source.as_deref(), Some("RECV"));
+    assert_eq!(
+        conn.close_detail().as_deref(),
+        Some("PEER_CLOSED (RECV errno=54)")
+    );
+    assert_eq!(conn.sendfile_errors, 1);
+
+    let d = build_nginx_diag_summary(&nginx, CAPTURE_START);
+    assert_eq!(
+        d.close_reasons,
+        vec![("PEER_CLOSED (RECV errno=54)".to_string(), 1)]
+    );
+    assert_eq!(d.sendfile_errors, vec![("SSL errno=0".to_string(), 1)]);
+    assert_eq!(d.stalls.len(), 1);
+    assert_eq!(
+        d.stalls[0].at,
+        "nflx_shod_variables.c:2436 (nflx_shod_variable_next_segment_sizes_json)"
+    );
+    assert_eq!(
+        d.stalls[0].since,
+        "nflx_db_file.c:127 (nflx_db_file_reopen)"
+    );
+    assert_eq!((d.db_reopens, d.db_reopen_us_max), (1, 1210));
+    assert_eq!(
+        d.db_reopen_failures,
+        vec![("ocadb.cdb SHORT errno=0".to_string(), 1)]
+    );
+    let fail = nginx
+        .events
+        .iter()
+        .find(|e| e.event_id == EVT_NGINX_DB_REOPEN_FAIL)
+        .expect("DB_REOPEN_FAIL");
+    assert!(matches!(
+        &fail.payload,
+        NginxPayload::DbReopenFail { step, size: 100, .. } if step == "SHORT"
+    ));
+}
+
+#[test]
+fn v4_subsystem_samples_plot_like_v3() {
+    let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V4, &v4_events());
+    let (nginx, _) = parse(&bytes);
+    assert_eq!(nginx.sample_fields.len(), 24);
+    assert_eq!(nginx.sample_fields[0], "upstream_attempts");
+    assert_eq!(nginx.sample_fields[9], "conn_active");
+    assert_eq!(nginx.sample_fields[19], "cache_hits");
+    let samples = nginx
+        .events
+        .iter()
+        .filter(|e| matches!(e.payload, NginxPayload::Sample { .. }))
+        .count();
+    assert_eq!(samples, 2);
+
+    let agg = build_nginx_agg(&nginx, CAPTURE_START);
+    assert_eq!(agg.samples.len(), 2);
+    let series = |n: &str| agg.counters.iter().find(|c| c.name == n).unwrap();
+    assert_eq!(series("upstream_attempts").kind, NginxCounterKind::Rate);
+    assert_eq!(series("upstream_attempts").summary(), 3);
+    assert_eq!(series("upstream_connect_ms_max").summary(), 7);
+    assert_eq!(series("conn_active").kind, NginxCounterKind::Gauge);
+    assert_eq!(series("loop_work_us_max").kind, NginxCounterKind::Max);
+    assert_eq!(series("loop_work_us_max").summary(), 2500);
+
+    let label_set = |g, vx0, vx1| {
+        nginx_counter_group_bins(&agg, g, vx0, vx1, 1)
+            .into_iter()
+            .map(|s| (s.label, s.data[0][1]))
+            .collect::<Vec<_>>()
+    };
+    let up = label_set(NginxCounterGroup::Upstream, 0.0, 0.01);
+    assert_eq!(up[0], ("upstream_attempts".to_string(), 2.0 / 0.01));
+    let max = label_set(NginxCounterGroup::MaxLatency, 0.0, 0.01);
+    assert!(max.contains(&("loop_work_us_max (ms)".to_string(), 2.5)));
+    assert!(max.contains(&("cache_lock_wait_ms_max".to_string(), 1000.0)));
+    let conns = label_set(NginxCounterGroup::ClientConns, 0.0, 0.01);
+    let names: Vec<&str> = conns.iter().map(|(l, _)| l.as_str()).collect();
+    assert_eq!(names, ["conn_accepts", "tls_handshakes", "tls_failures"]);
+    let workers = label_set(NginxCounterGroup::WorkerEvents, 0.0, 0.01);
+    assert!(workers
+        .iter()
+        .any(|(l, v)| l == "sendfile_busy_retries" && *v == 500.0));
+
+    // conn_active holds 6 after the first flush, then reads 0 from the
+    // second flush, whose CONN_SAMPLE was skipped.
+    let open = |vx0, vx1| label_set(NginxCounterGroup::OpenConns, vx0, vx1);
+    let held = open(0.0016, 1.0);
+    assert_eq!(held[0].0, "conn_active");
+    assert!((held[0].1 - 6.0).abs() < 1e-9);
+    assert!(open(1.002, 1.003).is_empty());
+}

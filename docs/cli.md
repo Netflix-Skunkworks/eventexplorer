@@ -1154,7 +1154,10 @@ Completion throughput (Gb/s of `REQUEST_DONE.bytes_sent`) and status
 mix in 250 bins over the capture, then one table per `NGINX_SAMPLE`
 counter group (upstream attempts, client connections, open connections,
 worker events, max latency): counts as per-second rates, `*_max` fields
-as the bin's max, `conns_open` as the all-worker total.
+as the bin's max, `conns_open` / `conn_active` as the all-worker total.
+Captures from the restructured schema take these counters from
+`UPSTREAM_SAMPLE`, `CONN_SAMPLE`, `DISK_SAMPLE`, `LOOP_SAMPLE` and
+`CACHE_SAMPLE` instead.
 
 ## `nginxevents [session]`
 
@@ -1163,7 +1166,10 @@ session. Besides the request lifecycle this covers `CONN_START` /
 `CONN_END`, `TLS_HANDSHAKE_DONE` / `TLS_HANDSHAKE_FAIL`,
 `CACHE_LOOKUP`, `UPSTREAM_ATTEMPT_START` / `UPSTREAM_ATTEMPT_END`,
 `REQUEST_MESSAGE`, `SENDFILE_BUSY_DEFER`, `SENDFILE_ERROR`,
-`FILE_OPEN_FAIL`, `WORKER_STALL`, `AIO_SYNC_FALLBACK` and `DB_REOPEN`.
+`FILE_OPEN_FAIL`, `WORKER_STALL`, `AIO_SYNC_FALLBACK`, `DB_REOPEN`,
+`DB_REOPEN_FAIL` and the `*_SAMPLE` counters. `CONN_END` adds
+`errno=` / `err_source=` and `WORKER_STALL` the previous function when
+the schema has them.
 `CACHE_LOOKUP` prints `flags=LOCK_HOLDER` / `LOCK_TIMEOUT` when set.
 `NGINX_SAMPLE` prints every counter the capture's schema carries as
 `name=value`. Each upstream attempt has a `UPSTREAM_ATTEMPT_START` on
@@ -1183,7 +1189,9 @@ events (stalls, aio fallbacks) carry the special session id
 
 One row per nginx connection seen via `CONN_START`, `CONN_END` or a
 TLS event: port, close reason, request count, bytes, duration, sendfile
-EBUSY deferrals, sendfile errors, and the TLS outcome (version, cipher,
+EBUSY deferrals, sendfile errors, the first error's source and errno
+from `CONN_END` (`error`, `-` when none or on older captures), and the
+TLS outcome (version, cipher,
 ALPN, handshake ms and `REUSED` / `KTLS_TX` / `KTLS_RX`, or the
 handshake failure kind and errno). `kind` is `upstream` for fill
 connections (`CONN_START` flag `UPSTREAM`), which also show the peer
@@ -1197,11 +1205,15 @@ request completions, cache status mix, lock waits and `CACHE_LOOKUP`
 lock holders / timeouts, upstream attempt
 failures (`ft` reasons), `REQUEST_MESSAGE` text counts, sendfile EBUSY
 deferrals and errors, file-open failures, blocking aio reads, and
-every `WORKER_STALL` with its source location. Client and fill
+CDB reloads (count, slowest, `DB_REOPEN_FAIL` step and errno), and
+every `WORKER_STALL` with its source location. A close reason carries
+the first error's source and errno when `CONN_END` has them, e.g.
+`PEER_CLOSED (RECV errno=54)`. Client and fill
 connections are counted separately; the upstream section adds connect /
 header / elapsed percentiles and the upstream status mix, and a
 `sample counters` section rolls up every extra `NGINX_SAMPLE` counter
-(total, max, or peak all-worker total for `conns_open`).
+and `*_SAMPLE` counter (total, max, or peak all-worker total for
+`conns_open` / `conn_active`).
 
 ## `nginxupstream`
 

@@ -196,6 +196,18 @@ pub fn cmd_nginx_diag(prof: &NginxProfile, capture_start: u64) {
         }
     }
 
+    if d.db_reopens > 0 || !d.db_reopen_failures.is_empty() {
+        println!();
+        println!("=== nginx db reloads ({}) ===", d.db_reopens);
+        if d.db_reopens > 0 {
+            println!(
+                "  slowest open+init: {:.1} ms",
+                d.db_reopen_us_max as f64 / 1000.0
+            );
+        }
+        print_counts("reload failures", &d.db_reopen_failures);
+    }
+
     println!();
     println!("=== nginx worker stalls ({}) ===", d.stalls.len());
     for s in &d.stalls {
@@ -219,7 +231,7 @@ pub fn cmd_nginx_conns(prof: &NginxProfile, capture_start: u64) {
     };
     println!("=== nginx connections ({}) ===", conns.len());
     println!(
-        "{:>18} {:<8} {:>10} {:>10} {:>5} {:<18} {:>5} {:>12} {:>8} {:>6} {:>6}  tls",
+        "{:>18} {:<8} {:>10} {:>10} {:>5} {:<18} {:>5} {:>12} {:>8} {:>6} {:>6} {:<16}  tls",
         "session",
         "kind",
         "start_s",
@@ -230,7 +242,8 @@ pub fn cmd_nginx_conns(prof: &NginxProfile, capture_start: u64) {
         "bytes",
         "dur_ms",
         "busy",
-        "sferr"
+        "sferr",
+        "error"
     );
     for c in conns {
         let tls = match (&c.tls, &c.tls_fail) {
@@ -262,7 +275,7 @@ pub fn cmd_nginx_conns(prof: &NginxProfile, capture_start: u64) {
             None => tls,
         };
         println!(
-            "{:>18} {:<8} {:>10} {:>10} {:>5} {:<18} {:>5} {:>12} {:>8} {:>6} {:>6}  {}",
+            "{:>18} {:<8} {:>10} {:>10} {:>5} {:<18} {:>5} {:>12} {:>8} {:>6} {:>6} {:<16}  {}",
             format!("{:#x}", c.session_id),
             if c.is_upstream() {
                 "upstream"
@@ -282,6 +295,12 @@ pub fn cmd_nginx_conns(prof: &NginxProfile, capture_start: u64) {
             c.duration_ms,
             c.busy_defers,
             c.sendfile_errors,
+            match (&c.close_err_source, c.close_errno) {
+                (Some(src), Some(errno)) if src != "NONE" || errno != 0 => {
+                    format!("{src} errno={errno}")
+                }
+                _ => "-".to_string(),
+            },
             tls,
         );
     }
@@ -572,6 +591,17 @@ pub fn nginx_event_detail(p: &NginxPayload, sample_fields: &[String]) -> String 
             }
             s
         }
+        NginxPayload::Counters { extra } => extra
+            .iter()
+            .map(|(idx, v)| {
+                let name = sample_fields
+                    .get(*idx as usize)
+                    .map(String::as_str)
+                    .unwrap_or("?");
+                format!("{name}={v}")
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
         NginxPayload::ConnStart { server_port, flags } => {
             format!("port={server_port} flags={}", conn_flag_names(*flags))
         }
@@ -580,9 +610,17 @@ pub fn nginx_event_detail(p: &NginxPayload, sample_fields: &[String]) -> String 
             requests,
             bytes_sent,
             duration_ms,
-        } => format!(
-            "reason={reason} requests={requests} bytes_sent={bytes_sent} duration={duration_ms}ms"
-        ),
+            sys_errno,
+            err_source,
+        } => {
+            let mut s = format!(
+                "reason={reason} requests={requests} bytes_sent={bytes_sent} duration={duration_ms}ms"
+            );
+            if let (Some(errno), Some(src)) = (sys_errno, err_source) {
+                s.push_str(&format!(" errno={errno} err_source={src}"));
+            }
+            s
+        }
         NginxPayload::TlsHandshakeDone(t) => format!(
             "{} {} alpn={} flags={} handshake={}ms",
             nginx_tls_version_name(t.version),
@@ -679,7 +717,15 @@ pub fn nginx_event_detail(p: &NginxPayload, sample_fields: &[String]) -> String 
             prev_file,
             prev_line,
             func,
-        } => format!("stall={stall_ms}ms at {file}:{line} ({func}) since {prev_file}:{prev_line}"),
+            prev_func,
+        } => {
+            let mut s =
+                format!("stall={stall_ms}ms at {file}:{line} ({func}) since {prev_file}:{prev_line}");
+            if !prev_func.is_empty() {
+                s.push_str(&format!(" ({prev_func})"));
+            }
+            s
+        }
         NginxPayload::AioSyncFallback {
             offset,
             size,
@@ -709,6 +755,12 @@ pub fn nginx_event_detail(p: &NginxPayload, sample_fields: &[String]) -> String 
             "{file} {}: open={open_us}us init={init_us}us size={size} mtime={mtime}",
             if *failed { "ERROR" } else { "RELOADED" }
         ),
+        NginxPayload::DbReopenFail {
+            step,
+            sys_errno,
+            size,
+            file,
+        } => format!("{file} FAILED at {step}: errno={sys_errno} size={size}"),
     }
 }
 

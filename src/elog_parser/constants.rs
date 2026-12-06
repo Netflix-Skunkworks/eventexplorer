@@ -745,6 +745,13 @@ pub const EVT_NGINX_REQUEST_DONE: u32 = 2;
 pub const EVT_NGINX_REQUEST_MESSAGE: u32 = 3;
 // Per-worker sampled request stats, once per second per worker.
 pub const EVT_NGINX_SAMPLE: u32 = 100;
+// Per-subsystem interval counters, logged after NGINX_SAMPLE and skipped
+// for an interval where every count is 0.
+pub const EVT_NGINX_UPSTREAM_SAMPLE: u32 = 101;
+pub const EVT_NGINX_CONN_SAMPLE: u32 = 102;
+pub const EVT_NGINX_DISK_SAMPLE: u32 = 103;
+pub const EVT_NGINX_LOOP_SAMPLE: u32 = 104;
+pub const EVT_NGINX_CACHE_SAMPLE: u32 = 105;
 // Connection lifecycle.
 pub const EVT_NGINX_CONN_START: u32 = 200;
 pub const EVT_NGINX_CONN_END: u32 = 201;
@@ -763,6 +770,7 @@ pub const EVT_NGINX_UPSTREAM_ATTEMPT_END: u32 = 502;
 pub const EVT_NGINX_UPSTREAM_HEADERS: u32 = 503;
 // Worker-wide events on the special worker session.
 pub const EVT_NGINX_WORKER_STALL: u32 = 600;
-// AIO_SYNC_FALLBACK's id in ocafw #5989-era drafts.
+// AIO_SYNC_FALLBACK's id in ocafw #5989-era drafts; schema-less only.
 pub const EVT_NGINX_AIO_SYNC_FALLBACK_V0: u32 = 601;
+pub const EVT_NGINX_DB_REOPEN_FAIL: u32 = 601;
 pub const EVT_NGINX_DB_REOPEN: u32 = 602;

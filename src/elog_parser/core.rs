@@ -84,13 +84,17 @@ fn apply_resolved_schema(
 ) {
     provider.schema_name = Some(schema.name.clone());
     provider.schema_event_count = schema.events.len();
+    let nginx_expected;
     let expected: &[ExpectedEvent] = match kind {
         ProviderKind::Tcp => TCP_EXPECTED,
         ProviderKind::If => IF_EXPECTED,
         ProviderKind::Cpu => CPU_EXPECTED,
         ProviderKind::Hpts => HPTS_EXPECTED,
         ProviderKind::EllaRelay => ELLA_RELAY_EXPECTED,
-        ProviderKind::Nginx => NGINX_EXPECTED,
+        ProviderKind::Nginx => {
+            nginx_expected = nginx_expected_for(schema);
+            &nginx_expected
+        }
         ProviderKind::Machine => MACHINE_EXPECTED,
         ProviderKind::Symbols | ProviderKind::Process | ProviderKind::Mem | ProviderKind::Other => {
             &[]

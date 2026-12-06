@@ -1477,6 +1477,11 @@ pub enum NginxPayload {
         /// NginxProfile::sample_fields, value)`, in schema order.
         extra: Vec<(u16, u64)>,
     },
+    /// A subsystem interval sample (`UPSTREAM_SAMPLE`, `CONN_SAMPLE`, …):
+    /// every numeric schema field, indexed like `Sample::extra`.
+    Counters {
+        extra: Vec<(u16, u64)>,
+    },
     ConnStart {
         server_port: u16,
         flags: u8,
@@ -1486,6 +1491,10 @@ pub enum NginxPayload {
         requests: u32,
         bytes_sent: u64,
         duration_ms: u32,
+        /// First error's errno and where it was seen; `None` on captures
+        /// predating the fields.
+        sys_errno: Option<i32>,
+        err_source: Option<String>,
     },
     TlsHandshakeDone(NginxTlsInfo),
     TlsHandshakeFail(NginxTlsFail),
@@ -1543,6 +1552,7 @@ pub enum NginxPayload {
         prev_file: String,
         prev_line: u32,
         func: String,
+        prev_func: String,
     },
     AioSyncFallback {
         offset: i64,
@@ -1570,13 +1580,20 @@ pub enum NginxPayload {
         failed: bool,
         file: String,
     },
+    /// A failed CDB file reload; `size` is -1 before fstat().
+    DbReopenFail {
+        step: String,
+        sys_errno: i32,
+        size: i64,
+        file: String,
+    },
 }
 
 /// `REQUEST_DONE` fields appended with the connection diagnostics events.
 /// Fields the capture's schema lacks read as 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NginxDoneDetail {
-    /// The schema has the outcome fields (`flags` … `upstream_tries`).
+    /// The schema has the outcome fields (`flags` … `upstream_attempts`).
     pub outcome: bool,
     /// `NGINX_DONE_*` bits.
     pub flags: u16,
@@ -1585,7 +1602,7 @@ pub struct NginxDoneDetail {
     pub request_time_ms: u32,
     /// `NGX_HTTP_CACHE_*` (0 = no cache involved).
     pub cache_status: u8,
-    pub upstream_tries: u8,
+    pub upstream_tries: u16,
     /// Sendfile EBUSY on the connection during the request (HTTP/2:
     /// includes other streams).
     pub busy_events: u32,
@@ -1817,6 +1834,8 @@ pub struct NginxConnInfo {
     /// `NGINX_CONN_*` bits.
     pub flags: u8,
     pub close_reason: Option<String>,
+    pub close_errno: Option<i32>,
+    pub close_err_source: Option<String>,
     /// From CONN_END: requests and response bytes nginx counted.
     pub requests: u32,
     pub bytes_sent: u64,
@@ -1835,6 +1854,17 @@ impl NginxConnInfo {
     pub fn is_upstream(&self) -> bool {
         self.flags & NGINX_CONN_UPSTREAM != 0 || !self.fill_attempts.is_empty()
     }
+
+    /// Close reason with the first error's source and errno, e.g.
+    /// `PEER_CLOSED (RECV errno=54)`.
+    pub fn close_detail(&self) -> Option<String> {
+        let reason = self.close_reason.as_deref()?;
+        let errno = self.close_errno.unwrap_or(0);
+        Some(match self.close_err_source.as_deref() {
+            Some(src) if src != "NONE" || errno != 0 => format!("{reason} ({src} errno={errno})"),
+            _ => reason.to_string(),
+        })
+    }
 }
 
 /// All `nginx` data from a capture. `is_empty()` gates the nginx System-tab
@@ -1845,7 +1875,7 @@ pub struct NginxProfile {
     pub conns: FxHashMap<(u16, u64), NginxConnInfo>,
     pub events: Vec<NginxEvent>,
     /// Names of the `NGINX_SAMPLE` counters beyond the status/bytes ones
-    /// (indexed by `NginxPayload::Sample::extra`).
+    /// and of the `*_SAMPLE` counters (indexed by `extra`).
     pub sample_fields: Vec<String>,
     /// Client session of the open attempt, keyed by
     /// `(provider, fill session, request, subrequest, attempt)`.
