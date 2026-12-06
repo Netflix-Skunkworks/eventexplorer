@@ -1032,8 +1032,9 @@ tab-bar gear.
   axis with the RTT/Rate/CWND/Sizes panels. Lock it from the sidebar
   to pin it above the scroll. On firmware with the nginx diagnostic
   events the nginx bar
-  tooltip adds cache status, upstream tries, disk busy / aio wait,
-  abnormal-completion flags and message count.
+  tooltip adds cache status and `LOCK_HOLDER` / `LOCK_TIMEOUT`,
+  upstream tries, disk busy / aio wait, abnormal-completion flags and
+  message count.
 - **HTTP Response Size** (when the session has nginx requests) — a
   scatter of each completed request's `bytes_sent` at its completion
   time, one series per status class with the same colors as the HTTP

@@ -140,6 +140,12 @@ pub fn cmd_nginx_diag(prof: &NginxProfile, capture_start: u64) {
             d.cache_lock_waits, d.cache_lock_wait_ms_max
         );
     }
+    if d.cache_lock_holders > 0 || d.cache_lock_timeouts > 0 {
+        println!(
+            "  cache lock holders: {}  timeouts: {}",
+            d.cache_lock_holders, d.cache_lock_timeouts
+        );
+    }
     if d.upstream_attempts > 0 {
         println!(
             "  upstream attempts: {} ({} fill connections)",
@@ -608,14 +614,20 @@ pub fn nginx_event_detail(p: &NginxPayload, sample_fields: &[String]) -> String 
             sys_errno,
             syscall,
         } => format!("request={request} {syscall} errno={sys_errno} status={status}"),
-        NginxPayload::CacheLookup(c) => format!(
-            "request={} cache={} fas={} lock_wait={}ms subrequest={}",
-            c.request,
-            nginx_cache_status_name(c.cache_status),
-            c.fas_state,
-            c.lock_wait_ms,
-            c.subrequest
-        ),
+        NginxPayload::CacheLookup(c) => {
+            let mut s = format!(
+                "request={} cache={} fas={} lock_wait={}ms",
+                c.request,
+                nginx_cache_status_name(c.cache_status),
+                c.fas_state,
+                c.lock_wait_ms,
+            );
+            if c.flags != 0 {
+                s.push_str(&format!(" flags={}", nginx_cache_lookup_flag_names(c.flags)));
+            }
+            s.push_str(&format!(" subrequest={}", c.subrequest));
+            s
+        }
         NginxPayload::UpstreamAttemptStart {
             request,
             subrequest,

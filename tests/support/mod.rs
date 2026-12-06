@@ -3302,7 +3302,8 @@ pub fn synthetic_elog_mem() -> Vec<u8> {
 // `nginx_eventlog_schema.src` at three firmware changes: packed structs
 // with varlen `uri`/`msg`/`peer`; the connection/TLS/disk diagnostics
 // events; then the NCD-10222 integration build (upstream attempts with a
-// fill-session copy, AIO_SYNC_FALLBACK at 403, 24-field NGINX_SAMPLE).
+// fill-session copy, AIO_SYNC_FALLBACK at 403, 29-field NGINX_SAMPLE,
+// CACHE_LOOKUP flags).
 // Payloads below are packed to match.
 // ---------------------------------------------------------------------------
 

@@ -31,6 +31,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   timing and sample-counter totals in `nginxdiag`, counter tables in
   `nginxstats`, and the `UPSTREAM` connection flag.
 
+- nginx `CACHE_LOOKUP` flags: `LOCK_HOLDER` / `LOCK_TIMEOUT` in
+  `nginxevents` and the HTTP Requests hover, and holder / timeout
+  counts in `nginxdiag`. The `NGINX_SAMPLE` `cache_*` and `lock_wait*`
+  counters no longer show as undecoded schema fields.
+
 ### Fixed
 
 - nginx: decode `AIO_SYNC_FALLBACK` at 403 (601 in older drafts; events

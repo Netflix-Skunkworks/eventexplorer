@@ -1198,6 +1198,11 @@ pub static NGINX_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::optional("aio_wait_ms_max", 160, 4),
             ExpectedField::optional("loop_max_ms", 164, 4),
             ExpectedField::optional("kqueue_change_overflow", 168, 8),
+            ExpectedField::optional("cache_hit", 176, 8),
+            ExpectedField::optional("cache_miss", 184, 8),
+            ExpectedField::optional("cache_lockexp", 192, 8),
+            ExpectedField::optional("lock_waits", 200, 8),
+            ExpectedField::optional("lock_wait_ms_max", 208, 4),
         ],
     },
     ExpectedEvent {
@@ -1272,6 +1277,7 @@ pub static NGINX_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("cache_status", 5, 1),
             ExpectedField::new("fas_state", 6, 1),
             ExpectedField::new("lock_wait_ms", 7, 4),
+            ExpectedField::optional("flags", 11, 1),
         ],
     },
     ExpectedEvent {

@@ -220,6 +220,8 @@ pub struct NginxReqSpan {
     pub bytes_sent: Option<u64>,
     /// `NGX_HTTP_CACHE_*`, 0 when none.
     pub cache_status: u8,
+    /// `CACHE_LOOKUP` flags, 0 when none.
+    pub cache_flags: u8,
     pub upstream_tries: u8,
     pub done_flags: u16,
     pub busy_defer_ms: u32,
@@ -237,6 +239,9 @@ impl NginxReqSpan {
         let cache = nginx_cache_status_name(self.cache_status);
         if !cache.is_empty() {
             parts.push(format!("cache {cache}"));
+        }
+        if self.cache_flags != 0 {
+            parts.push(nginx_cache_lookup_flag_names(self.cache_flags));
         }
         if self.upstream_tries > 0 {
             let noun = if self.upstream_tries == 1 {
@@ -308,6 +313,7 @@ pub fn nginx_session_spans(prof: &NginxProfile, session_id: u64, t0_us: u64) -> 
                     .map(|c| c.cache_status)
                     .or(r.detail.map(|d| d.cache_status))
                     .unwrap_or(0),
+                cache_flags: r.cache.as_ref().map(|c| c.flags).unwrap_or(0),
                 upstream_tries: request_upstream_tries(r),
                 done_flags: r.detail.map(|d| d.flags).unwrap_or(0),
                 busy_defer_ms: r.detail.map(|d| d.busy_defer_ms).unwrap_or(0),
@@ -826,6 +832,9 @@ pub struct NginxDiagSummary {
     pub cache_status: NginxCounts,
     pub cache_lock_waits: u64,
     pub cache_lock_wait_ms_max: u32,
+    /// Main-request lookups with `LOCK_HOLDER` / `LOCK_TIMEOUT`.
+    pub cache_lock_holders: u64,
+    pub cache_lock_timeouts: u64,
     pub upstream_attempts: u64,
     pub upstream_failures: NginxCounts,
     /// Upstream fill connections (CONN_START with UPSTREAM, or attempts).
@@ -935,6 +944,12 @@ pub fn build_nginx_diag_summary(prof: &NginxProfile, t0_us: u64) -> NginxDiagSum
             if c.lock_wait_ms > 0 {
                 out.cache_lock_waits += 1;
                 out.cache_lock_wait_ms_max = out.cache_lock_wait_ms_max.max(c.lock_wait_ms);
+            }
+            if c.flags & NGINX_CACHE_LOCK_HOLDER != 0 {
+                out.cache_lock_holders += 1;
+            }
+            if c.flags & NGINX_CACHE_LOCK_TIMEOUT != 0 {
+                out.cache_lock_timeouts += 1;
             }
         }
         for a in &r.upstream {

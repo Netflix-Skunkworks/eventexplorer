@@ -289,6 +289,7 @@ pub fn ingest_nginx(
                 cache_status: r.u8("cache_status", 5),
                 fas_state: enum_str(&r, "fas_state", r.u8("fas_state", 6) as u32, FAS_STATES),
                 lock_wait_ms: r.u32("lock_wait_ms", 7),
+                flags: r.u8("flags", 11),
             })
         }
         EVT_NGINX_UPSTREAM_ATTEMPT_START if r.typed() || size >= 40 => {
@@ -774,6 +775,17 @@ pub fn nginx_tls_flag_names(v: u8) -> String {
             (NGINX_TLS_REUSED as u64, "REUSED"),
             (NGINX_TLS_KTLS_TX as u64, "KTLS_TX"),
             (NGINX_TLS_EARLY_DATA as u64, "EARLY_DATA"),
+        ],
+    )
+}
+
+/// `CACHE_LOOKUP` flags as `A|B`.
+pub fn nginx_cache_lookup_flag_names(v: u8) -> String {
+    flag_names(
+        v as u64,
+        &[
+            (NGINX_CACHE_LOCK_HOLDER as u64, "LOCK_HOLDER"),
+            (NGINX_CACHE_LOCK_TIMEOUT as u64, "LOCK_TIMEOUT"),
         ],
     )
 }

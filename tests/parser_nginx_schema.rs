@@ -318,12 +318,12 @@ fn v2_diag_summary_and_series() {
 
 const FILL: u64 = 0xF111;
 
-/// NGINX_SAMPLE values 1..=24 in schema order.
+/// NGINX_SAMPLE values 1..=29 in schema order.
 fn v3_sample(scale: u64) -> Vec<u8> {
     let mut p = Packed::new();
-    for i in 1..=24u64 {
+    for i in 1..=29u64 {
         p = match i {
-            13 | 14 | 22 | 23 => p.u32((i * scale) as u32),
+            13 | 14 | 22 | 23 | 29 => p.u32((i * scale) as u32),
             _ => p.u64(i * scale),
         };
     }
@@ -350,6 +350,19 @@ fn v3_events() -> Vec<NginxSchemaEvent> {
     vec![
         (500, CONN, 200, Packed::new().u16(443).u8(1).done()),
         (1_000, CONN, 0, request_start(1, "/live/s_1.cmfv")),
+        (
+            1_050,
+            CONN,
+            500,
+            Packed::new()
+                .u32(1)
+                .u8(0)
+                .u8(1) // MISS
+                .u8(1) // ENABLE
+                .u32(0)
+                .u8(NGINX_CACHE_LOCK_HOLDER)
+                .done(),
+        ),
         (1_100, CONN, 501, attempt_start("")),
         (1_150, FILL, 200, Packed::new().u16(443).u8(0x05).done()),
         (1_200, FILL, 501, attempt_start("/live/autofill/1/s_1.cmfv")),
@@ -386,6 +399,12 @@ fn v3_events() -> Vec<NginxSchemaEvent> {
                 .u32(4)
                 .u32(20)
                 .u32(9)
+                .u16(NGINX_DONE_HEADER_SENT | NGINX_DONE_KEEPALIVE)
+                .u16(0)
+                .i64(78532)
+                .u32(5)
+                .u8(1) // MISS
+                .u8(1)
                 .done(),
         ),
         (1_500, WORKER, 100, v3_sample(1)),
@@ -442,7 +461,11 @@ fn v3_upstream_attempt_joins_fill_session() {
 
     let req = &nginx.requests[&(NGINX_SCHEMA_PID, CONN, 1)];
     let d = req.detail.expect("REQUEST_DONE detail");
-    assert!(!d.outcome);
+    assert!(d.outcome);
+    assert_eq!(
+        (d.request_time_ms, d.cache_status, d.upstream_tries),
+        (5, 1, 1)
+    );
     assert_eq!((d.busy_events, d.busy_defer_ms), (3, 8));
     assert_eq!((d.aio_reads, d.aio_wait_ms, d.aio_max_ms), (4, 20, 9));
     assert_eq!(req.upstream.len(), 1);
@@ -475,11 +498,12 @@ fn v3_upstream_attempt_joins_fill_session() {
     let d = build_nginx_diag_summary(&nginx, CAPTURE_START);
     assert_eq!((d.connections, d.upstream_conns), (1, 1));
     assert_eq!(d.upstream_header_ms, Some((150, 150, 150)));
+    assert_eq!((d.cache_lock_holders, d.cache_lock_timeouts), (1, 0));
 
     let spans = nginx_session_spans(&nginx, CONN, CAPTURE_START);
     assert_eq!(
         spans[0].detail(),
-        "1 upstream try · fill 0xf111 · disk busy 8 ms · aio 20 ms"
+        "cache MISS · LOCK_HOLDER · 1 upstream try · fill 0xf111 · disk busy 8 ms · aio 20 ms"
     );
 }
 
@@ -507,9 +531,10 @@ fn v3_worker_events_and_renumbered_aio() {
 fn v3_sample_counters_plot_by_group() {
     let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V3, &v3_events());
     let (nginx, _) = parse(&bytes);
-    assert_eq!(nginx.sample_fields.len(), 17);
+    assert_eq!(nginx.sample_fields.len(), 22);
     assert_eq!(nginx.sample_fields[0], "upstream_attempts");
     assert_eq!(nginx.sample_fields[16], "kqueue_change_overflow");
+    assert_eq!(nginx.sample_fields[21], "lock_wait_ms_max");
     let NginxPayload::Sample {
         resp_2xx,
         bytes_sent,
@@ -533,6 +558,8 @@ fn v3_sample_counters_plot_by_group() {
     assert_eq!(named[5], ("upstream_connect_ms_max", 13));
     assert_eq!(named[9], ("conns_open", 17));
     assert_eq!(named[15], ("loop_max_ms", 23));
+    assert_eq!(named[20], ("lock_waits", 28));
+    assert_eq!(named[21], ("lock_wait_ms_max", 29));
 
     let agg = build_nginx_agg(&nginx, CAPTURE_START);
     let kind = |n: &str| agg.counters.iter().find(|c| c.name == n).unwrap().kind;
@@ -556,7 +583,7 @@ fn v3_sample_counters_plot_by_group() {
     let max = label_set(NginxCounterGroup::MaxLatency);
     let loop_max = max.iter().find(|(l, _)| l == "loop_max_ms").unwrap();
     assert_eq!(loop_max.1, 46.0);
-    assert_eq!(max.len(), 4);
+    assert_eq!(max.len(), 5);
     let conns = label_set(NginxCounterGroup::ClientConns);
     let names: Vec<&str> = conns.iter().map(|(l, _)| l.as_str()).collect();
     assert_eq!(names, ["tls_handshakes", "tls_fails", "conn_accepts"]);
@@ -568,7 +595,11 @@ fn v3_sample_counters_plot_by_group() {
             "sendfile_busy",
             "sendfile_errors",
             "aio_sync_fallbacks",
-            "kqueue_change_overflow"
+            "kqueue_change_overflow",
+            "cache_hit",
+            "cache_miss",
+            "cache_lockexp",
+            "lock_waits"
         ]
     );
     // One worker: the gauge holds its latest value.

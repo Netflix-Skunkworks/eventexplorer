@@ -1164,6 +1164,7 @@ session. Besides the request lifecycle this covers `CONN_START` /
 `CACHE_LOOKUP`, `UPSTREAM_ATTEMPT_START` / `UPSTREAM_ATTEMPT_END`,
 `REQUEST_MESSAGE`, `SENDFILE_BUSY_DEFER`, `SENDFILE_ERROR`,
 `FILE_OPEN_FAIL`, `WORKER_STALL`, `AIO_SYNC_FALLBACK` and `DB_REOPEN`.
+`CACHE_LOOKUP` prints `flags=LOCK_HOLDER` / `LOCK_TIMEOUT` when set.
 `NGINX_SAMPLE` prints every counter the capture's schema carries as
 `name=value`. Each upstream attempt has a `UPSTREAM_ATTEMPT_START` on
 the client session (`tcp_session` names the fill session) and another
@@ -1192,7 +1193,8 @@ and the number of attempts made on them.
 
 Capture-wide nginx problem summary: close-reason mix, TLS handshake
 counts / latency percentiles / version mix / failure kinds, abnormal
-request completions, cache status mix and lock waits, upstream attempt
+request completions, cache status mix, lock waits and `CACHE_LOOKUP`
+lock holders / timeouts, upstream attempt
 failures (`ft` reasons), `REQUEST_MESSAGE` text counts, sendfile EBUSY
 deferrals and errors, file-open failures, blocking aio reads, and
 every `WORKER_STALL` with its source location. Client and fill

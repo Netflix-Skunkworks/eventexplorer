@@ -1627,6 +1627,8 @@ pub struct NginxCacheLookup {
     pub cache_status: u8,
     pub fas_state: String,
     pub lock_wait_ms: u32,
+    /// `NGINX_CACHE_LOCK_*`.
+    pub flags: u8,
 }
 
 /// Upstream response headers from `UPSTREAM_ATTEMPT_END` (or the older
@@ -1679,6 +1681,9 @@ pub const NGINX_DONE_NO_START: u16 = 0x20;
 pub const NGINX_TLS_REUSED: u8 = 0x01;
 pub const NGINX_TLS_KTLS_TX: u8 = 0x02;
 pub const NGINX_TLS_EARLY_DATA: u8 = 0x04;
+
+pub const NGINX_CACHE_LOCK_HOLDER: u8 = 0x01;
+pub const NGINX_CACHE_LOCK_TIMEOUT: u8 = 0x02;
 
 pub const NGINX_CONN_SSL: u8 = 0x01;
 pub const NGINX_CONN_PROXY_PROTOCOL: u8 = 0x02;
