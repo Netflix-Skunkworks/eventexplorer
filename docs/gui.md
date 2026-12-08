@@ -374,7 +374,10 @@ are shown; the rest start hidden, in this catalog order:
   Relay Deliveries** / **Fanout Server Deliveries** are objects delivered
   per second from `CHANNEL_SAMPLE` (`objects_completed × subscribers` on
   downstream instances), the ELLA counterpart of one HTTP response per
-  client per segment; `subscribers` is the sample-time snapshot.
+  client per segment; `subscribers` is the sample-time snapshot. Each
+  completion is spread over the time since its channel's previous
+  completion, so channels that complete in lockstep plot as a steady
+  rate at any Time buckets count.
   **Fanout Objects** is `objects_completed` on the origin-facing
   instances (relay nodes, else server nodes). **TCP** is
   `TCP_RPS_SAMPLE` (all stacks summed) and starts off in the legend

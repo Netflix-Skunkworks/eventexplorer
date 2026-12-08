@@ -2064,7 +2064,7 @@ impl EventExplorerApp {
             .as_ref()
             .is_some_and(|s| !s.agg.completions.is_empty() || !s.agg.samples.is_empty());
 
-        let ella_series: Vec<(&str, Vec<(f64, u64)>)> = self
+        let ella_series: Vec<(&str, Vec<(f64, f64)>)> = self
             .ella_samples_view
             .as_ref()
             .map(|v| {
@@ -2143,7 +2143,7 @@ impl EventExplorerApp {
             .map(|(name, d)| {
                 (
                     *name,
-                    analysis::tcp_conn_rate_bins(d, vx0, vx1, cursor.plot_bins),
+                    analysis::linear_cumulative_rate_bins(d, vx0, vx1, cursor.plot_bins),
                 )
             })
             .collect();
