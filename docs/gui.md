@@ -368,7 +368,7 @@ are shown; the rest start hidden, in this catalog order:
   Interfaces, when none of the active NICs did). The gear menu also has
   **Include Ethernet framing (wire rate)**. See
   [Network Interfaces](#network-interfaces).
-- **Responses Per Second by Transport** — completed nginx responses per
+- **Responses Per Second** — completed nginx responses per
   second, one line per status class (`2xx`, `4xx`, …), from `NGINX_SAMPLE`
   when the capture has it and otherwise from `REQUEST_DONE`. **Fanout
   Relay Deliveries** / **Fanout Server Deliveries** are objects delivered
@@ -453,7 +453,7 @@ are shown; the rest start hidden, in this catalog order:
   bucket. Only shown when the capture has per-connection sessions.
 
 Hovering any time-series panel (the CPU strip, NIC rate, session count,
-Network TX/RX, Responses Per Second by Transport, HTTP Duration, TCP Connections by State, or TCP Connection Rate) draws a shared vertical cursor line down **every** such
+Network TX/RX, Responses Per Second, HTTP Duration, TCP Connections by State, or TCP Connection Rate) draws a shared vertical cursor line down **every** such
 panel, so the same instant lines up across the whole tab. Tracking dots and
 a value tooltip are shown for just the panel under the pointer and change as
 you move between panels, so each reads on its own without one giant combined
@@ -793,7 +793,7 @@ When a capture contains the `tcp` provider's periodic *per-stack* samples
 (goodput, send-size, or smoothed RTT; ids 902–903, 906, and 908; see
 [file-format.md](file-format.md#periodic-samples-900999)), those histograms
 appear on the System tab, hidden by default. The TCP line on
-**Responses Per Second by Transport** (`TCP_RPS_SAMPLE`) starts off in the
+**Responses Per Second** (`TCP_RPS_SAMPLE`) starts off in the
 legend when nginx response lines are drawn, and is the plot's only
 line when the capture has no nginx data. The subsystem-wide
 PCB-state gauges (`TCP_SAMPLE`, id 900) — **TCP Connections by State** —

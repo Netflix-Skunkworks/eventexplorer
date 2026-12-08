@@ -1718,7 +1718,7 @@ impl EventExplorerApp {
             return;
         }
         ui.add_space(6.0);
-        ui.strong(RichText::new("Network Peers by Transport").size(14.0));
+        ui.strong(RichText::new("Network Peers").size(14.0));
         draw_step_series_plot(
             ui,
             "network_peers_plot",

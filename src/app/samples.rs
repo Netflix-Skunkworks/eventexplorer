@@ -2089,7 +2089,7 @@ impl EventExplorerApp {
             return;
         }
         ui.add_space(6.0);
-        ui.strong(RichText::new("Responses Per Second by Transport").size(14.0));
+        ui.strong(RichText::new("Responses Per Second").size(14.0));
 
         let tcp_series = self
             .tcp_samples_view
