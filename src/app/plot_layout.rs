@@ -116,7 +116,7 @@ impl PlotId {
             Self::GoodputAvg => "TCP Average Goodput",
             Self::NetworkTx => "Network TX",
             Self::NetworkRx => "Network RX",
-            Self::HttpRps => "HTTP Responses Per Second",
+            Self::HttpRps => "Responses Per Second by Transport",
             Self::HttpLatency => "HTTP Duration",
             Self::NetworkPeers => "Network Peers by Transport",
             Self::TcpStates => "TCP Connections by State",

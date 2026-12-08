@@ -4570,6 +4570,46 @@ pub fn ella_external_subscribers(
     sum_step_series(&parts)
 }
 
+/// Cumulative Fanout object counts for the nodes in `pids`, in
+/// capture-relative seconds, for [`tcp_conn_rate_bins`]. `deliveries` is
+/// CHANNEL_SAMPLE `objects_completed × subscribers` on downstream
+/// instances; `objects` is `objects_completed` on origin-facing ones.
+#[derive(Default)]
+pub struct EllaObjectCounts {
+    pub deliveries: Vec<(f64, u64)>,
+    pub objects: Vec<(f64, u64)>,
+}
+
+pub fn ella_object_counts(prof: &EllaProfile, pids: &[u16], t0_us: u64) -> EllaObjectCounts {
+    let mut dn: Vec<(u64, u64)> = Vec::new();
+    let mut up: Vec<(u64, u64)> = Vec::new();
+    for s in &prof.channel_samples {
+        if s.objects_completed == 0 || !pids.contains(&s.provider_id) {
+            continue;
+        }
+        let n = u64::from(s.objects_completed);
+        if ella_side(prof, s.provider_id, s.instance_id) == ELLA_SIDE_UPSTREAM {
+            up.push((s.ts, n));
+        } else {
+            dn.push((s.ts, n * u64::from(s.subscribers)));
+        }
+    }
+    let cumulative = |mut v: Vec<(u64, u64)>| -> Vec<(f64, u64)> {
+        v.sort_unstable_by_key(|p| p.0);
+        let mut total = 0u64;
+        v.into_iter()
+            .map(|(ts, n)| {
+                total = total.saturating_add(n);
+                (ts.saturating_sub(t0_us) as f64 / 1_000_000.0, total)
+            })
+            .collect()
+    };
+    EllaObjectCounts {
+        deliveries: cumulative(dn),
+        objects: cumulative(up),
+    }
+}
+
 pub fn sum_step_series(parts: &[Vec<[f64; 2]>]) -> Vec<[f64; 2]> {
     if parts.len() == 1 {
         return parts[0].clone();
@@ -9973,6 +10013,31 @@ mod tests {
         ];
         let plot = build_ella_channel_plot(&prof, 1, 1, 0);
         assert!((occupancy_at(&plot.subscribers[0].data, 1.2) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ella_object_counts_weights_downstream_by_subscribers() {
+        let mut prof = EllaProfile::default();
+        prof.instances.insert((1, 0), ELLA_SIDE_UPSTREAM);
+        prof.instances.insert((1, 2), ELLA_SIDE_DOWNSTREAM);
+        let mut up = ella_sample(1_000_000, 1, 0, 1);
+        up.objects_completed = 2;
+        let mut dn0 = ella_sample(1_000_000, 1, 2, 4);
+        dn0.objects_completed = 2;
+        let mut dn1 = ella_sample(2_000_000, 1, 2, 3);
+        dn1.objects_completed = 1;
+        let mut other = ella_sample(2_000_000, 1, 2, 50);
+        other.provider_id = 9;
+        other.objects_completed = 5;
+        prof.channel_samples = vec![dn1, up, dn0, other];
+        let c = ella_object_counts(&prof, &[1], 0);
+        assert_eq!(c.deliveries, vec![(1.0, 8), (2.0, 11)]);
+        assert_eq!(c.objects, vec![(1.0, 2)]);
+        let bins = tcp_conn_rate_bins(&c.deliveries, 0.0, 3.0, 3);
+        assert_eq!(
+            bins.iter().map(|b| b[1]).collect::<Vec<_>>(),
+            [8.0, 3.0, 0.0]
+        );
     }
 
     #[test]

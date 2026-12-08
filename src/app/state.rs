@@ -2979,6 +2979,11 @@ impl EventExplorerApp {
                     }
                     if !analysis::build_tcp_rps_series(&self.tcp_samples, file_info.capture_start)
                         .is_empty()
+                        || self
+                            .ella_profile
+                            .channel_samples
+                            .iter()
+                            .any(|s| s.objects_completed > 0)
                     {
                         self.system_layout.hidden.remove(&PlotId::HttpRps);
                         self.system_draft.hidden.remove(&PlotId::HttpRps);

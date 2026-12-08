@@ -2033,9 +2033,10 @@ impl EventExplorerApp {
         state
     }
 
-    /// HTTP responses/sec on the Aggregate tab, one line per status
-    /// class. TCP is TCP_RPS_SAMPLE and starts hidden when response
-    /// lines are drawn.
+    /// Responses/sec on the Aggregate tab: one line per HTTP status
+    /// class, Fanout object deliveries and objects per node role, and
+    /// TCP_RPS_SAMPLE, which starts hidden when HTTP response lines are
+    /// drawn.
     pub(crate) fn http_rps_section(&mut self, ui: &mut egui::Ui, cursor: &mut SysCursor) {
         // Seed + force onto the shared time axis before the (whole-self)
         // sample-view borrow taken by `ensure_tcp_samples_view`.
@@ -2050,6 +2051,9 @@ impl EventExplorerApp {
         if !self.nginx_profile.is_empty() {
             self.ensure_nginx_samples_view(ui);
         }
+        if !self.ella_fanout_ids.is_empty() {
+            self.ensure_ella_samples_view(ui);
+        }
 
         let has_tcp = self
             .tcp_samples_view
@@ -2060,11 +2064,32 @@ impl EventExplorerApp {
             .as_ref()
             .is_some_and(|s| !s.agg.completions.is_empty() || !s.agg.samples.is_empty());
 
-        if !has_tcp && !has_nginx {
+        let ella_series: Vec<(&str, Vec<(f64, u64)>)> = self
+            .ella_samples_view
+            .as_ref()
+            .map(|v| {
+                let objects = if v.relay_objects.objects.is_empty() {
+                    &v.server_objects.objects
+                } else {
+                    &v.relay_objects.objects
+                };
+                [
+                    ("Fanout Relay Deliveries", &v.relay_objects.deliveries),
+                    ("Fanout Server Deliveries", &v.server_objects.deliveries),
+                    ("Fanout Objects", objects),
+                ]
+                .into_iter()
+                .filter(|(_, d)| !d.is_empty())
+                .map(|(name, d)| (name, d.clone()))
+                .collect()
+            })
+            .unwrap_or_default();
+
+        if !has_tcp && !has_nginx && ella_series.is_empty() {
             return;
         }
         ui.add_space(6.0);
-        ui.strong(RichText::new("HTTP Responses Per Second").size(14.0));
+        ui.strong(RichText::new("Responses Per Second by Transport").size(14.0));
 
         let tcp_series = self
             .tcp_samples_view
@@ -2100,6 +2125,12 @@ impl EventExplorerApp {
             data_lo = data_lo.min(first.ts_s);
             data_hi = data_hi.max(last.ts_s);
         }
+        for (_, d) in &ella_series {
+            if let (Some(first), Some(last)) = (d.first(), d.last()) {
+                data_lo = data_lo.min(first.0);
+                data_hi = data_hi.max(last.0);
+            }
+        }
         if !data_lo.is_finite() {
             data_lo = 0.0;
         }
@@ -2107,6 +2138,15 @@ impl EventExplorerApp {
             data_hi = data_lo + 1.0;
         }
         let [vx0, vx1] = seed_view_x(seed.0, seed.1, data_lo, data_hi);
+        let ella_binned: Vec<(&str, Vec<[f64; 2]>)> = ella_series
+            .iter()
+            .map(|(name, d)| {
+                (
+                    *name,
+                    analysis::tcp_conn_rate_bins(d, vx0, vx1, cursor.plot_bins),
+                )
+            })
+            .collect();
         let tcp_binned = if has_tcp {
             analysis::tcp_rps_bins(tcp_series, vx0, vx1, cursor.plot_bins)
         } else {
@@ -2129,22 +2169,26 @@ impl EventExplorerApp {
         let tcp_on = tcp_binned.iter().any(|p| p[1] > 0.0);
         let mut i = 0usize;
         let mut has_response_lines = false;
-        for s in &nginx_binned {
-            if s.data.iter().all(|p| p[1] == 0.0) {
+        let named = nginx_binned
+            .iter()
+            .map(|s| (s.label.as_str(), &s.data, true))
+            .chain(ella_binned.iter().map(|(name, d)| (*name, d, false)));
+        for (name, data, http) in named {
+            if data.iter().all(|p| p[1] == 0.0) {
                 continue;
             }
-            has_response_lines = true;
+            has_response_lines |= http;
             // SERIES_PALETTE[1] is COLOR_TCP_RPS; skip it when the TCP
-            // line is on this plot so a status line doesn't share its orange.
+            // line is on this plot so another line doesn't share its orange.
             let color = if tcp_on {
                 series_color(if i >= 1 { i + 1 } else { i })
             } else {
                 series_color(i)
             };
             lines.push(PlotLine {
-                name: s.label.clone(),
+                name: name.to_string(),
                 color,
-                data: &s.data,
+                data,
             });
             i += 1;
         }

@@ -180,6 +180,11 @@ impl EventExplorerApp {
             .unwrap_or(0);
         !analysis::build_tcp_rps_series(&self.tcp_samples, t0).is_empty()
             || !self.nginx_profile.is_empty()
+            || self
+                .ella_profile
+                .channel_samples
+                .iter()
+                .any(|s| s.objects_completed > 0)
     }
 
     pub(crate) fn plot_has_capture_data(&self, id: PlotId) -> bool {
