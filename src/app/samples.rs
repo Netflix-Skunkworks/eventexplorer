@@ -2034,7 +2034,7 @@ impl EventExplorerApp {
     }
 
     /// Responses/sec on the Aggregate tab: one line per HTTP status
-    /// class, Fanout object deliveries and objects per node role, and
+    /// class, Fanout object deliveries per node role, and
     /// TCP_RPS_SAMPLE, which starts hidden when HTTP response lines are
     /// drawn.
     pub(crate) fn http_rps_section(&mut self, ui: &mut egui::Ui, cursor: &mut SysCursor) {
@@ -2068,15 +2068,9 @@ impl EventExplorerApp {
             .ella_samples_view
             .as_ref()
             .map(|v| {
-                let objects = if v.relay_objects.objects.is_empty() {
-                    &v.server_objects.objects
-                } else {
-                    &v.relay_objects.objects
-                };
                 [
-                    ("Fanout Relay Deliveries", &v.relay_objects.deliveries),
-                    ("Fanout Server Deliveries", &v.server_objects.deliveries),
-                    ("Fanout Objects", objects),
+                    ("Fanout Relay Deliveries", &v.relay_deliveries),
+                    ("Fanout Server Deliveries", &v.server_deliveries),
                 ]
                 .into_iter()
                 .filter(|(_, d)| !d.is_empty())

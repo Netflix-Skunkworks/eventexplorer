@@ -4570,31 +4570,26 @@ pub fn ella_external_subscribers(
     sum_step_series(&parts)
 }
 
-/// Cumulative Fanout object counts for the nodes in `pids` as
-/// `(capture-relative seconds, count)` breakpoints, linear between them,
-/// for [`linear_cumulative_rate_bins`]. `deliveries` is CHANNEL_SAMPLE
-/// `objects_completed × subscribers` on downstream instances; `objects` is
-/// `objects_completed` on origin-facing ones. Each completion is spread
-/// over the time since its channel's previous completion, so channels
-/// completing in lockstep plot as a steady rate at any bucket width.
-#[derive(Default)]
-pub struct EllaObjectCounts {
-    pub deliveries: Vec<(f64, f64)>,
-    pub objects: Vec<(f64, f64)>,
-}
-
 #[derive(Default)]
 struct EllaCompletionClock {
     last_sample: Option<f64>,
     last_completion: Option<f64>,
 }
 
-pub fn ella_object_counts(prof: &EllaProfile, pids: &[u16], t0_us: u64) -> EllaObjectCounts {
+/// Cumulative Fanout object deliveries for the nodes in `pids` as
+/// `(capture-relative seconds, count)` breakpoints, linear between them,
+/// for [`linear_cumulative_rate_bins`]: CHANNEL_SAMPLE
+/// `objects_completed × subscribers` on downstream instances. Each
+/// completion is spread over the time since its channel's previous
+/// completion, so channels completing in lockstep plot as a steady rate
+/// at any bucket width.
+pub fn ella_deliveries(prof: &EllaProfile, pids: &[u16], t0_us: u64) -> Vec<(f64, f64)> {
     let mut clocks: FxHashMap<(u16, u64, u32), EllaCompletionClock> = FxHashMap::default();
-    let mut dn: Vec<(f64, f64)> = Vec::new();
-    let mut up: Vec<(f64, f64)> = Vec::new();
+    let mut steps: Vec<(f64, f64)> = Vec::new();
     for s in &prof.channel_samples {
-        if !pids.contains(&s.provider_id) {
+        if !pids.contains(&s.provider_id)
+            || ella_side(prof, s.provider_id, s.instance_id) == ELLA_SIDE_UPSTREAM
+        {
             continue;
         }
         let t = s.ts.saturating_sub(t0_us) as f64 / 1_000_000.0;
@@ -4607,16 +4602,9 @@ pub fn ella_object_counts(prof: &EllaProfile, pids: &[u16], t0_us: u64) -> EllaO
                 .or(clock.last_sample)
                 .filter(|&a| a < t)
                 .unwrap_or(t - 1e-6);
-            let upstream = ella_side(prof, s.provider_id, s.instance_id) == ELLA_SIDE_UPSTREAM;
-            let n = f64::from(s.objects_completed);
-            let (out, n) = if upstream {
-                (&mut up, n)
-            } else {
-                (&mut dn, n * f64::from(s.subscribers))
-            };
-            let rate = n / (t - start);
-            out.push((start, rate));
-            out.push((t, -rate));
+            let rate = f64::from(s.objects_completed) * f64::from(s.subscribers) / (t - start);
+            steps.push((start, rate));
+            steps.push((t, -rate));
             clock.last_completion = Some(t);
         }
         if s.subscribers == 0 {
@@ -4624,10 +4612,7 @@ pub fn ella_object_counts(prof: &EllaProfile, pids: &[u16], t0_us: u64) -> EllaO
         }
         clock.last_sample = Some(t);
     }
-    EllaObjectCounts {
-        deliveries: integrate_rate_steps(dn),
-        objects: integrate_rate_steps(up),
-    }
+    integrate_rate_steps(steps)
 }
 
 /// `(t, Δrate)` steps into cumulative `(t, count)` breakpoints.
@@ -4661,7 +4646,7 @@ fn linear_cumulative_at(cum: &[(f64, f64)], t: f64) -> f64 {
 }
 
 /// Per-second rate in `nbins` bins over `[vx0, vx1]` from
-/// [`EllaObjectCounts`] breakpoints.
+/// [`ella_deliveries`] breakpoints.
 pub fn linear_cumulative_rate_bins(
     cum: &[(f64, f64)],
     vx0: f64,
@@ -10087,7 +10072,7 @@ mod tests {
     }
 
     #[test]
-    fn ella_object_counts_spread_over_completion_gaps() {
+    fn ella_deliveries_spread_over_completion_gaps() {
         let mut prof = EllaProfile::default();
         prof.instances.insert((1, 0), ELLA_SIDE_UPSTREAM);
         prof.instances.insert((1, 2), ELLA_SIDE_DOWNSTREAM);
@@ -10102,7 +10087,7 @@ mod tests {
         other.provider_id = 9;
         other.objects_completed = 5;
         prof.channel_samples = vec![dn(1, 0), dn(2, 1), up, other, dn(3, 0), dn(4, 1)];
-        let c = ella_object_counts(&prof, &[1], 0);
+        let deliveries = ella_deliveries(&prof, &[1], 0);
         // The first completion spreads over its sample interval, the
         // second over the 2 s since the first.
         let rates = |cum: &[(f64, f64)]| -> Vec<f64> {
@@ -10111,9 +10096,7 @@ mod tests {
                 .map(|b| b[1])
                 .collect()
         };
-        assert_eq!(rates(&c.deliveries), [0.0, 4.0, 2.0, 2.0, 0.0]);
-        let objects: f64 = rates(&c.objects).iter().sum();
-        assert!((objects - 3.0).abs() < 1e-6);
+        assert_eq!(rates(&deliveries), [0.0, 4.0, 2.0, 2.0, 0.0]);
     }
 
     #[test]

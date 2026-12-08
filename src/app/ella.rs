@@ -59,8 +59,8 @@ pub struct EllaSamplesViewState {
     /// Downstream subscribers summed over relay / server nodes.
     pub(crate) relay_subs_total: Vec<[f64; 2]>,
     pub(crate) server_subs_total: Vec<[f64; 2]>,
-    pub(crate) relay_objects: analysis::EllaObjectCounts,
-    pub(crate) server_objects: analysis::EllaObjectCounts,
+    pub(crate) relay_deliveries: Vec<(f64, f64)>,
+    pub(crate) server_deliveries: Vec<(f64, f64)>,
 }
 
 /// Relay catalog entry includes unlabeled nodes.
@@ -204,23 +204,23 @@ impl EllaSamplesViewState {
         };
         let relay_subs_total = subs_total(EllaNodeRole::Relay);
         let server_subs_total = subs_total(EllaNodeRole::Server);
-        let objects = |role: EllaNodeRole| {
+        let deliveries = |role: EllaNodeRole| {
             let pids: Vec<u16> = ids
                 .iter()
                 .copied()
                 .filter(|&pid| ella_catalog_role_matches(role, prof.node_role(pid)))
                 .collect();
-            analysis::ella_object_counts(prof, &pids, t0_us)
+            analysis::ella_deliveries(prof, &pids, t0_us)
         };
-        let relay_objects = objects(EllaNodeRole::Relay);
-        let server_objects = objects(EllaNodeRole::Server);
+        let relay_deliveries = deliveries(EllaNodeRole::Relay);
+        let server_deliveries = deliveries(EllaNodeRole::Server);
         Self {
             nodes,
             multi,
             relay_subs_total,
             server_subs_total,
-            relay_objects,
-            server_objects,
+            relay_deliveries,
+            server_deliveries,
             subs_view: EllaSubsView::PerChannel,
             dn_agg: EllaDownstreamAgg::Sum,
             settle_frames: SETTLE_FRAMES,
