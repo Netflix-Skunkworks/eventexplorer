@@ -1158,11 +1158,16 @@ fn difference_channel_totals(prof: &mut EllaProfile) {
     for e in &prof.events {
         let key = |inst: u32| (e.provider_id, e.session_id, inst);
         match e.payload {
+            // A state rundown replays live channels as CREATED with
+            // reason UNSPECIFIED; their totals began before this file.
             EllaPayload::ChannelState {
                 state: ELLA_LIFECYCLE_CREATED,
+                reason,
                 instance_id,
                 ..
-            } => marks.push((e.ts, key(instance_id), true)),
+            } if reason != ELLA_LIFECYCLE_REASON_UNSPECIFIED => {
+                marks.push((e.ts, key(instance_id), true))
+            }
             EllaPayload::ChannelDestroyed { instance_id, .. } => {
                 marks.push((e.ts, key(instance_id), false));
             }
@@ -2933,7 +2938,7 @@ mod tests {
     fn channel_totals_start_from_created_and_stop_at_destroyed() {
         let mut prof = EllaProfile::default();
         let t = EVT_ELLA_RELAY_CHANNEL_TOTALS;
-        let mut created = vec![ELLA_LIFECYCLE_CREATED, 0];
+        let mut created = vec![ELLA_LIFECYCLE_CREATED, 1];
         created.extend_from_slice(&2u32.to_le_bytes());
         created.extend_from_slice(&1u32.to_le_bytes());
         let mut destroyed = vec![1];
@@ -2981,6 +2986,46 @@ mod tests {
             .map(|s| s.object_bytes)
             .collect();
         assert_eq!(bytes, vec![3_000, 0, 1_000]);
+    }
+
+    /// A file that starts with a state rundown replays live channels as
+    /// CREATED (reason UNSPECIFIED); their first CHANNEL_TOTALS is a
+    /// baseline, not traffic since creation.
+    #[test]
+    fn channel_totals_rundown_created_keeps_baseline() {
+        let mut prof = EllaProfile::default();
+        let t = EVT_ELLA_RELAY_CHANNEL_TOTALS;
+        let mut rundown = vec![ELLA_LIFECYCLE_CREATED, ELLA_LIFECYCLE_REASON_UNSPECIFIED];
+        rundown.extend_from_slice(&2u32.to_le_bytes());
+        rundown.extend_from_slice(&1u32.to_le_bytes());
+        ingest_at(
+            &mut prof,
+            500_000,
+            7,
+            EVT_ELLA_RELAY_CHANNEL_STATE,
+            &rundown,
+        );
+        ingest_at(
+            &mut prof,
+            1_000_000,
+            7,
+            t,
+            &channel_totals_payload(2, 1, 466, 1_000_000_000),
+        );
+        ingest_at(
+            &mut prof,
+            2_000_000,
+            7,
+            t,
+            &channel_totals_payload(2, 1, 467, 1_000_001_000),
+        );
+        finish_ella_profile(&mut prof);
+        let objects: Vec<u32> = prof
+            .channel_samples
+            .iter()
+            .map(|s| s.objects_completed)
+            .collect();
+        assert_eq!(objects, vec![0, 1]);
     }
 
     /// FRAME_TOTALS differences become FRAME_SAMPLEs, so rate is

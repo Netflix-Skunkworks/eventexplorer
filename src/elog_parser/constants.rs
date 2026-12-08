@@ -716,6 +716,7 @@ pub const ELLA_LIFECYCLE_RETIRE_ARMED: u8 = 6;
 pub const ELLA_LIFECYCLE_LEAVE_DEFERRED: u8 = 7;
 pub const ELLA_LIFECYCLE_CANCELLED: u8 = 8;
 pub const ELLA_LIFECYCLE_CLOSED: u8 = 9;
+pub const ELLA_LIFECYCLE_REASON_UNSPECIFIED: u8 = 0;
 
 // Canonical `subscriber_state` numbering. A capture whose
 // blob numbers `UNSUBSCRIBED` 2 is mapped onto these on ingest.
