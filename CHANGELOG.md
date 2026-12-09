@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-09
+
 ### Added
 
 - `EVENT_EXPLORER_TIMING=1` now times each load stage (per-file open and
@@ -51,14 +53,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in `nginxdiag`), `WORKER_STALL.prev_func`, and the renamed
   `REQUEST_DONE` fields (`sendfile_busy`, `upstream_attempts`, …).
 
-### Fixed
-
-- nginx: decode `AIO_SYNC_FALLBACK` at 403 (601 in older drafts; events
-  now match by schema name), the `UPSTREAM_ATTEMPT_START` layout with
-  `peer[64]` and `uri`, `UPSTREAM_ATTEMPT_END` response headers, and
-  `REQUEST_DONE` busy/aio fields without the outcome fields. Fill-session
-  copies of upstream events no longer show up as empty requests; they
-  join back to the client request.
+- System tab: "Responses Per Second" now covers every transport. Next
+  to HTTP it plots Fanout relay and server deliveries (`CHANNEL_SAMPLE`
+  objects completed times subscribers, to downstream instances). Each
+  channel's completions are spread over the time since its previous
+  one, so per-second counts follow segment length instead of combing
+  between lockstep segment boundaries. "Network Peers" is the renamed
+  peers plot.
 
 ### Changed
 
@@ -87,6 +88,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- nginx: decode `AIO_SYNC_FALLBACK` at 403 (601 in older drafts; events
+  now match by schema name), the `UPSTREAM_ATTEMPT_START` layout with
+  `peer[64]` and `uri`, `UPSTREAM_ATTEMPT_END` response headers, and
+  `REQUEST_DONE` busy/aio fields without the outcome fields. Fill-session
+  copies of upstream events no longer show up as empty requests; they
+  join back to the client request.
+
 - With a schema, an IPv4/IPv6 address field the schema doesn't define
   now reads as unspecified, instead of falling back to the hardcoded
   schema-less offset.
@@ -103,6 +111,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Optional fields (STARS `slot_gate_headroom_pct`, `if` `other_*`,
     `KERNEL_INFO` `build_id`) are present only if the schema says so,
     never inferred from payload size.
+
+- Fanout `CHANNEL_TOTALS` rates no longer spike at file boundaries of a
+  rolled set: a state rundown's replayed `CREATED` channels keep their
+  baseline instead of resetting it to zero.
 
 ## [1.6.4] - 2026-12-03
 
