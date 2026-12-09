@@ -50,10 +50,14 @@ pub fn cmd_percore(profile: &CpuProfile, capture_start_us: u64, args: &[String])
     let mut ts_start_us: u64 = 0;
     let mut ts_end_us: u64 = u64::MAX;
     let mut freq_scale = false;
+    let mut bin_csv_s: Option<f64> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--filter" {
             filter = args.get(i + 1).cloned();
+            i += 2;
+        } else if args[i] == "--bin-csv" {
+            bin_csv_s = args.get(i + 1).and_then(|s| s.parse::<f64>().ok());
             i += 2;
         } else if args[i] == "--freq-scale" {
             freq_scale = true;
@@ -103,6 +107,11 @@ pub fn cmd_percore(profile: &CpuProfile, capture_start_us: u64, args: &[String])
     };
     if windowed.is_empty() {
         eprintln!("No CPU samples in the requested --start-s/--end-s window.");
+        return;
+    }
+
+    if let Some(bin_s) = bin_csv_s {
+        print_bin_csv(profile, capture_start_us, &windowed, bin_s, filter_lc.as_deref());
         return;
     }
 
@@ -278,5 +287,43 @@ pub fn cmd_percore(profile: &CpuProfile, capture_start_us: u64, args: &[String])
             .map(|&t| n as f64 / t as f64 * 100.0)
             .unwrap_or(0.0);
         println!("{tid:>6} {cpu:>5} {comm:<24} {tdname:<20} {n:>10} {of_cpu:>7.1}%");
+    }
+}
+
+/// `--bin-csv N`: one CSV row per (N-second bin, CPU) with the CPU's
+/// sample count, its busy samples, and its samples from threads
+/// matching `--filter`, for plotting per-core use over time.
+fn print_bin_csv(
+    profile: &CpuProfile,
+    capture_start_us: u64,
+    samples: &[CpuStackSample],
+    bin_s: f64,
+    needle: Option<&str>,
+) {
+    let bin_us = (bin_s * 1e6).max(1.0) as u64;
+    let mut matches: FxHashMap<u32, bool> = FxHashMap::default();
+    let mut rows: std::collections::BTreeMap<(u64, u16), [u64; 3]> = Default::default();
+    for s in samples {
+        let bin = s.ts.saturating_sub(capture_start_us) / bin_us;
+        let row = rows.entry((bin, s.cpu)).or_insert([0; 3]);
+        row[0] += 1;
+        if (s.flags & CPU_SAMPLE_FLAG_IDLE) != 0 {
+            continue;
+        }
+        row[1] += 1;
+        let hit = *matches.entry(s.tid).or_insert_with(|| {
+            needle.is_some_and(|n| {
+                profile.threads.get(&s.tid).is_some_and(|t| {
+                    t.comm.to_lowercase().contains(n) || t.tdname.to_lowercase().contains(n)
+                })
+            })
+        });
+        if hit {
+            row[2] += 1;
+        }
+    }
+    println!("t_s,cpu,samples,busy,matched");
+    for ((bin, cpu), [n, busy, hit]) in rows {
+        println!("{:.1},{cpu},{n},{busy},{hit}", bin as f64 * bin_s);
     }
 }
