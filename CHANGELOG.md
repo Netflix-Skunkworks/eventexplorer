@@ -26,7 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `PACER_STATS` (165), the origin pacer; `ellastats` prints a
   `PACER_STATS` table.
 
-- nginx NCD-10222 integration events: System-tab plots for the new
+- nginx upstream-fill integration events: System-tab plots for the new
   `NGINX_SAMPLE` counters (upstream attempts, max latency, client and
   open connections, worker events), `elog_cli nginxupstream` (one row
   per fill attempt with its client request and fill session), upstream

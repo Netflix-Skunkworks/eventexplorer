@@ -331,7 +331,7 @@ fn v3_sample(scale: u64) -> Vec<u8> {
 }
 
 /// One client request filled over an upstream connection, as the
-/// NCD-10222 integration build logs it.
+/// upstream-fill integration build logs it.
 fn v3_events() -> Vec<NginxSchemaEvent> {
     let attempt_start = |uri: &str| {
         Packed::new()
