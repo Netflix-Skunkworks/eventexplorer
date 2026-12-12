@@ -43,6 +43,9 @@ pub enum ProviderKind {
     /// maps that older captures carried inside the "cpu" provider.
     Process,
     EllaRelay,
+    /// ELLA origin "ella" provider: events `fanout_node` used to carry,
+    /// re-attributed to the joined `fanout_node` channel session.
+    Ella,
     Nginx,
     Machine,
     Mem,
@@ -62,6 +65,7 @@ pub(crate) fn provider_kind_for_name(name: &str) -> ProviderKind {
         "symbols" => ProviderKind::Symbols,
         "process" => ProviderKind::Process,
         "ella_relay" | "fanout_node" => ProviderKind::EllaRelay,
+        "ella" => ProviderKind::Ella,
         "nginx" => ProviderKind::Nginx,
         "machine" => ProviderKind::Machine,
         "mem" => ProviderKind::Mem,
@@ -85,12 +89,17 @@ fn apply_resolved_schema(
     provider.schema_name = Some(schema.name.clone());
     provider.schema_event_count = schema.events.len();
     let nginx_expected;
+    let ella_expected;
     let expected: &[ExpectedEvent] = match kind {
         ProviderKind::Tcp => TCP_EXPECTED,
         ProviderKind::If => IF_EXPECTED,
         ProviderKind::Cpu => CPU_EXPECTED,
         ProviderKind::Hpts => HPTS_EXPECTED,
         ProviderKind::EllaRelay => ELLA_RELAY_EXPECTED,
+        ProviderKind::Ella => {
+            ella_expected = ella_origin_expected();
+            &ella_expected
+        }
         ProviderKind::Nginx => {
             nginx_expected = nginx_expected_for(schema);
             &nginx_expected
@@ -681,6 +690,7 @@ fn parse_elog_from(
         let is_symbols = kind == ProviderKind::Symbols;
         let is_process = kind == ProviderKind::Process;
         let is_ella_relay = kind == ProviderKind::EllaRelay;
+        let is_ella_origin = kind == ProviderKind::Ella;
         let is_nginx = kind == ProviderKind::Nginx;
         let is_machine = kind == ProviderKind::Machine;
         let is_mem = kind == ProviderKind::Mem;
@@ -722,6 +732,7 @@ fn parse_elog_from(
             && !is_symbols
             && !is_process
             && !is_ella_relay
+            && !is_ella_origin
             && !is_nginx
             && !is_machine
             && !is_mem
@@ -792,6 +803,7 @@ fn parse_elog_from(
                 ProviderKind::Cpu => cpu_has_hardcoded_decoder(event_id),
                 ProviderKind::Hpts => hpts_has_hardcoded_decoder(event_id),
                 ProviderKind::EllaRelay => ella_relay_has_hardcoded_decoder(event_id),
+                ProviderKind::Ella => ella_origin_has_hardcoded_decoder(event_id),
                 ProviderKind::Nginx => {
                     nginx_has_hardcoded_decoder(nginx_canonical_event_id(Some(schema), event_id))
                 }
@@ -1705,8 +1717,13 @@ fn parse_elog_from(
             continue;
         }
 
-        if is_ella_relay {
-            let ok = ingest_ella_relay(
+        if is_ella_relay || is_ella_origin {
+            let ingest = if is_ella_origin {
+                ingest_ella_origin
+            } else {
+                ingest_ella_relay
+            };
+            let ok = ingest(
                 &mut ella_profile,
                 timestamp,
                 cpu,
@@ -2282,6 +2299,7 @@ fn builtin_event_name(kind: ProviderKind, event_id: u32, split_schema: bool) -> 
             _ => "UNKNOWN",
         },
         ProviderKind::EllaRelay => ella_relay_event_name(event_id),
+        ProviderKind::Ella => ella_origin_event_name(event_id),
         ProviderKind::Nginx => NGINX_EVENT_NAMES
             .iter()
             .find(|(id, _)| *id == nginx_canonical_event_id(None, event_id))

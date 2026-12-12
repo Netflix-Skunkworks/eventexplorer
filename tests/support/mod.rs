@@ -2163,6 +2163,159 @@ pub fn synthetic_elog_fanout_node() -> Vec<u8> {
     finish_elog(w, &[(ELLA_RELAY_PID, "fanout_node")])
 }
 
+pub const ELLA_ORIGIN_PID: u16 = 12;
+/// The `ella` provider's own id for the channel session.
+pub const ELLA_ORIGIN_SESSION: u64 = 5;
+
+/// An origin's channel with FRAME_SENT, OBJECT_TIMING, HISTORY_SEND and
+/// SEGMENT_FETCH, plus fanout_node FRAME_TOTALS and RING_STATE. `split`
+/// logs the moved events on the `ella` provider, joined by its
+/// SESSION_CREATE; otherwise on `fanout_node`, as before the split.
+pub fn synthetic_elog_ella_origin(split: bool) -> Vec<u8> {
+    let mut w = Writer::new();
+    let s = ELLA_RELAY_SESSION;
+    w.event(ELLA_RELAY_PID, 0, CAPTURE_START, 0, 2, 0, &[0]);
+    w.event(
+        ELLA_RELAY_PID,
+        0,
+        CAPTURE_START,
+        0,
+        0,
+        0,
+        &p_ella_instance_attach(0, 1),
+    );
+    w.event(
+        ELLA_RELAY_PID,
+        0,
+        CAPTURE_START + 1_000,
+        s,
+        50,
+        0,
+        &p_ella_session_create("live/1", 3, 0),
+    );
+    w.event(
+        ELLA_RELAY_PID,
+        0,
+        CAPTURE_START + 1_000,
+        s,
+        53,
+        0,
+        &p_ella_channel_id_assigned(0, 7),
+    );
+    let (moved_pid, moved_session) = if split {
+        let mut create = cstr("live/1", 64);
+        create.push(3);
+        create.extend_from_slice(&0u32.to_le_bytes());
+        create.extend_from_slice(&7u32.to_le_bytes());
+        w.event(
+            ELLA_ORIGIN_PID,
+            0,
+            CAPTURE_START + 1_500,
+            ELLA_ORIGIN_SESSION,
+            50,
+            0,
+            &create,
+        );
+        (ELLA_ORIGIN_PID, ELLA_ORIGIN_SESSION)
+    } else {
+        (ELLA_RELAY_PID, s)
+    };
+    let mut ring = Vec::new();
+    for v in [0u8, 1] {
+        ring.push(v);
+    }
+    for v in [0u32, 7, 3, 0, 0, 256, 1400, 0, 0, 1, 1] {
+        ring.extend_from_slice(&v.to_le_bytes());
+    }
+    ring.extend_from_slice(&0u64.to_le_bytes());
+    for v in [350u32, 350, 1] {
+        ring.extend_from_slice(&v.to_le_bytes());
+    }
+    ring.extend_from_slice(&[0, 0, 1]);
+    w.event(ELLA_RELAY_PID, 0, CAPTURE_START + 2_000, s, 400, 0, &ring);
+    for frame in 0..3u32 {
+        let mut b = Vec::new();
+        for v in [0u32, 42, frame, 100 + 10 * frame, 10] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.push(0);
+        b.push((frame % 2) as u8);
+        for v in [14_000u32, 2_000, 2_100 + 100 * frame] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&(50 * frame).to_le_bytes());
+        w.event(
+            moved_pid,
+            1,
+            CAPTURE_START + 10_000 + 2_000 * u64::from(frame),
+            moved_session,
+            250,
+            0,
+            &b,
+        );
+    }
+    let mut timing = Vec::new();
+    for v in [0u32, 42, 100, 30, 30, 0, 250, 40, 900, 15] {
+        timing.extend_from_slice(&v.to_le_bytes());
+    }
+    w.event(
+        moved_pid,
+        1,
+        CAPTURE_START + 17_000,
+        moved_session,
+        201,
+        0,
+        &timing,
+    );
+    let mut totals = Vec::new();
+    totals.extend_from_slice(&0u32.to_le_bytes());
+    for v in [3u64, 1, 42_000, 6_000, 6_600, 0, 30] {
+        totals.extend_from_slice(&v.to_le_bytes());
+    }
+    totals.extend_from_slice(&200u32.to_le_bytes());
+    w.event(
+        ELLA_RELAY_PID,
+        0,
+        CAPTURE_START + 20_000,
+        s,
+        158,
+        0,
+        &totals,
+    );
+    let mut history = Vec::new();
+    for v in [0u32, 9, 2, 42] {
+        history.extend_from_slice(&v.to_le_bytes());
+    }
+    history.extend_from_slice(&[4, 0]);
+    for v in [0b0110u32, 0b0001, 40, 1040, 41, 1041] {
+        history.extend_from_slice(&v.to_le_bytes());
+    }
+    w.event(moved_pid, 2, CAPTURE_START + 18_000, 0, 301, 0, &history);
+    let mut fetch = vec![0u8];
+    for v in [0u32, 9, 1043] {
+        fetch.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [200u16, 0, 0] {
+        fetch.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [-500i32, 120] {
+        fetch.extend_from_slice(&v.to_le_bytes());
+    }
+    for v in [3_000u32, 9_000, 512_000] {
+        fetch.extend_from_slice(&v.to_le_bytes());
+    }
+    fetch.extend_from_slice(&1_500i32.to_le_bytes());
+    w.event(moved_pid, 2, CAPTURE_START + 19_000, 0, 350, 0, &fetch);
+    if split {
+        finish_elog(
+            w,
+            &[(ELLA_RELAY_PID, "fanout_node"), (ELLA_ORIGIN_PID, "ella")],
+        )
+    } else {
+        finish_elog(w, &[(ELLA_RELAY_PID, "fanout_node")])
+    }
+}
+
 /// A node that declares itself via `NODE_INFO` while its attach set says
 /// otherwise, so the two role sources can be told apart.
 pub fn synthetic_elog_fanout_node_info(role: u8) -> Vec<u8> {

@@ -1217,6 +1217,24 @@ pub struct EllaProfile {
     pub live_subs: FxHashSet<(u16, u64, u32, u32)>,
     /// `(provider_id, wire session_id) → generation` of its live incarnation.
     pub session_gens: FxHashMap<(u16, u64), u64>,
+    /// `(instance_id, channel_id) → (provider_id, session)` from
+    /// `fanout_node` CHANNEL_ID_ASSIGNED, newest last.
+    pub channel_id_sessions: FxHashMap<(u32, u32), Vec<(u16, u64)>>,
+    /// `(ella provider_id, session_id) →` its SESSION_CREATE.
+    pub origin_sessions: FxHashMap<(u16, u64), EllaOriginSession>,
+    /// `ella` provider id → the `fanout_node` provider its sessions joined.
+    pub origin_providers: FxHashMap<u16, u16>,
+}
+
+/// One `ella` provider channel session and the `fanout_node` channel
+/// session it joins, once resolved.
+#[derive(Debug, Clone, Default)]
+pub struct EllaOriginSession {
+    pub channel_name: String,
+    pub version: u8,
+    pub instance_id: u32,
+    pub channel_id: u32,
+    pub target: Option<(u16, u64)>,
 }
 
 /// The envelope session id, without its reuse generation.

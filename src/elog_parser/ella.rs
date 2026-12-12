@@ -186,9 +186,17 @@ pub fn ingest_ella_relay(
             true
         }
         EVT_ELLA_RELAY_CHANNEL_ID_ASSIGNED if r.typed() || size >= 8 => {
+            let instance_id = r.u32("instance_id", 0);
+            let channel_id = r.u32("channel_id", 4);
+            let joined = prof
+                .channel_id_sessions
+                .entry((instance_id, channel_id))
+                .or_default();
+            joined.retain(|&k| k != (provider_id, session_id));
+            joined.push((provider_id, session_id));
             let payload = EllaPayload::ChannelIdAssigned {
-                instance_id: r.u32("instance_id", 0),
-                channel_id: r.u32("channel_id", 4),
+                instance_id,
+                channel_id,
             };
             push_event(
                 prof,
@@ -1109,6 +1117,127 @@ pub fn ingest_ella_relay(
             true
         }
         _ => false,
+    }
+}
+
+/// Decode and ingest one `ella` (ELLA origin) event into `prof`. Its event
+/// ids and layouts match the `fanout_node` events it took over, so each one
+/// is decoded by [`ingest_ella_relay`] as if the joined `fanout_node`
+/// channel session (or, for session 0, the origin's `fanout_node`
+/// provider) had logged it, and old and new captures read the same.
+#[allow(clippy::too_many_arguments)]
+pub fn ingest_ella_origin(
+    prof: &mut EllaProfile,
+    ts: u64,
+    cpu: u16,
+    tid: i32,
+    provider_id: u16,
+    session_id: u64,
+    event_id: u32,
+    data: &[u8],
+    off: usize,
+    size: usize,
+    schema: Option<&ProviderSchema>,
+) -> bool {
+    let r = PayloadReader::new(schema, event_id, data, off, size);
+    match event_id {
+        EVT_ELLA_SESSION_CREATE if r.typed() || size >= 73 => {
+            let link = EllaOriginSession {
+                channel_name: r.cstr("channel_name", 0, 64),
+                version: r.u8("version", 64),
+                instance_id: r.u32("instance_id", 65),
+                channel_id: r.u32("channel_id", 69),
+                target: None,
+            };
+            prof.origin_sessions.insert((provider_id, session_id), link);
+            true
+        }
+        EVT_ELLA_SESSION_DESTROY => true,
+        _ if ella_origin_is_moved(event_id) => {
+            let (target_provider, target_session) = origin_target(prof, provider_id, session_id);
+            let ok = ingest_ella_relay(
+                prof,
+                ts,
+                cpu,
+                tid,
+                target_provider,
+                target_session,
+                event_id,
+                data,
+                off,
+                size,
+                schema,
+            );
+            if target_provider == provider_id && session_id != ELLA_RELAY_GLOBAL_SESSION {
+                name_unjoined_channel(prof, provider_id, session_id);
+            }
+            ok
+        }
+        _ => false,
+    }
+}
+
+/// Where an `ella` event on `(provider_id, session_id)` belongs: the
+/// `fanout_node` session whose CHANNEL_ID_ASSIGNED matches its
+/// SESSION_CREATE, preferring an origin provider and the same channel
+/// name. Unjoined sessions stay on the `ella` provider.
+fn origin_target(prof: &mut EllaProfile, provider_id: u16, session_id: u64) -> (u16, u64) {
+    if session_id == ELLA_RELAY_GLOBAL_SESSION {
+        let joined = prof.origin_providers.get(&provider_id).copied();
+        let provider = joined.or_else(|| {
+            let mut origins = prof
+                .roles
+                .iter()
+                .filter(|&(_, &role)| role == ELLA_ROLE_ORIGIN)
+                .map(|(&p, _)| p);
+            let first = origins.next();
+            if origins.next().is_none() {
+                first
+            } else {
+                None
+            }
+        });
+        return (provider.unwrap_or(provider_id), session_id);
+    }
+    let Some(link) = prof.origin_sessions.get(&(provider_id, session_id)) else {
+        return (provider_id, session_id);
+    };
+    if let Some(target) = link.target {
+        return target;
+    }
+    let Some(candidates) = prof
+        .channel_id_sessions
+        .get(&(link.instance_id, link.channel_id))
+    else {
+        return (provider_id, session_id);
+    };
+    let score = |&(p, s): &(u16, u64)| {
+        let origin = prof.roles.get(&p) == Some(&ELLA_ROLE_ORIGIN);
+        let named = prof
+            .channels
+            .get(&(p, s))
+            .is_some_and(|c| c.channel_name == link.channel_name);
+        (origin, named)
+    };
+    let Some(target) = candidates.iter().copied().max_by_key(score) else {
+        return (provider_id, session_id);
+    };
+    if let Some(link) = prof.origin_sessions.get_mut(&(provider_id, session_id)) {
+        link.target = Some(target);
+    }
+    prof.origin_providers.insert(provider_id, target.0);
+    target
+}
+
+fn name_unjoined_channel(prof: &mut EllaProfile, provider_id: u16, session_id: u64) {
+    let Some(link) = prof.origin_sessions.get(&(provider_id, session_id)) else {
+        return;
+    };
+    if let Some(c) = prof.channels.get_mut(&(provider_id, session_id)) {
+        if c.channel_name.is_empty() {
+            c.channel_name = link.channel_name.clone();
+            c.version = link.version;
+        }
     }
 }
 

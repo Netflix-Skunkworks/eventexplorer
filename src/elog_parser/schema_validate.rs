@@ -1491,6 +1491,56 @@ pub fn ella_relay_has_hardcoded_decoder(event_id: u32) -> bool {
     )
 }
 
+/// Events the `ella` provider took over from `fanout_node`, with the same
+/// ids and layouts.
+const ELLA_ORIGIN_MOVED: &[u32] = &[
+    EVT_ELLA_RELAY_PACER_STATS,
+    EVT_ELLA_RELAY_OBJECT_TIMING,
+    EVT_ELLA_RELAY_FRAME_SENT,
+    EVT_ELLA_RELAY_HISTORY_PREFETCH,
+    EVT_ELLA_RELAY_HISTORY_SEND,
+    EVT_ELLA_RELAY_SEGMENT_FETCH,
+];
+
+pub fn ella_origin_is_moved(event_id: u32) -> bool {
+    ELLA_ORIGIN_MOVED.contains(&event_id)
+}
+
+pub fn ella_origin_has_hardcoded_decoder(event_id: u32) -> bool {
+    matches!(event_id, EVT_ELLA_SESSION_CREATE | EVT_ELLA_SESSION_DESTROY)
+        || ella_origin_is_moved(event_id)
+}
+
+static ELLA_ORIGIN_SESSION_EXPECTED: &[ExpectedEvent] = &[
+    ExpectedEvent {
+        event_id: EVT_ELLA_SESSION_CREATE,
+        fields: &[
+            ExpectedField::new("channel_name", 0, 64),
+            ExpectedField::new("version", 64, 1),
+            ExpectedField::new("instance_id", 65, 4),
+            ExpectedField::new("channel_id", 69, 4),
+        ],
+    },
+    ExpectedEvent {
+        event_id: EVT_ELLA_SESSION_DESTROY,
+        fields: &[],
+    },
+];
+
+/// The `ella` provider's decoders: its session events plus the
+/// `fanout_node` entries for the events it took over.
+pub fn ella_origin_expected() -> Vec<ExpectedEvent> {
+    ELLA_ORIGIN_SESSION_EXPECTED
+        .iter()
+        .chain(
+            ELLA_RELAY_EXPECTED
+                .iter()
+                .filter(|e| ella_origin_is_moved(e.event_id)),
+        )
+        .copied()
+        .collect()
+}
+
 pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
     ExpectedEvent {
         event_id: EVT_ELLA_RELAY_INSTANCE_ATTACH,

@@ -698,6 +698,13 @@ pub const EVT_ELLA_RELAY_SEGMENT_FETCH: u32 = 350;
 pub const EVT_ELLA_RELAY_RING_STATE: u32 = 400;
 pub const EVT_ELLA_RELAY_RING_REPOINT: u32 = 401;
 
+// ELLA origin `ella` provider (ella-server). Its events took over
+// `fanout_node` ids and layouts; SESSION_CREATE is the `fanout_node` layout
+// plus `channel_id`, which with `instance_id` joins a session to the
+// `fanout_node` channel session through CHANNEL_ID_ASSIGNED.
+pub const EVT_ELLA_SESSION_CREATE: u32 = 50;
+pub const EVT_ELLA_SESSION_DESTROY: u32 = 51;
+
 pub const ELLA_SIDE_UPSTREAM: u8 = 0;
 pub const ELLA_SIDE_DOWNSTREAM: u8 = 1;
 

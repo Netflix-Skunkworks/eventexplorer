@@ -332,6 +332,15 @@ pub fn cpu_event_name(id: u32) -> &'static str {
     }
 }
 
+pub fn ella_origin_event_name(id: u32) -> &'static str {
+    match id {
+        EVT_ELLA_SESSION_CREATE => "SESSION_CREATE",
+        EVT_ELLA_SESSION_DESTROY => "SESSION_DESTROY",
+        _ if ella_origin_has_hardcoded_decoder(id) => ella_relay_event_name(id),
+        _ => "UNKNOWN",
+    }
+}
+
 pub fn ella_relay_event_name(id: u32) -> &'static str {
     match id {
         EVT_ELLA_RELAY_INSTANCE_ATTACH => "INSTANCE_ATTACH",

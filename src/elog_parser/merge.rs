@@ -521,6 +521,9 @@ fn merge_ella(dst: &mut EllaProfile, mut src: EllaProfile) {
         roles,
         live_subs,
         session_gens,
+        channel_id_sessions,
+        origin_sessions,
+        origin_providers,
     } = src;
 
     for (key, channel) in channels {
@@ -548,6 +551,14 @@ fn merge_ella(dst: &mut EllaProfile, mut src: EllaProfile) {
     dst.roles.extend(roles);
     dst.live_subs.extend(live_subs);
     dst.session_gens.extend(session_gens);
+    for (key, joined) in channel_id_sessions {
+        dst.channel_id_sessions
+            .entry(key)
+            .or_default()
+            .extend(joined);
+    }
+    dst.origin_sessions.extend(origin_sessions);
+    dst.origin_providers.extend(origin_providers);
 }
 
 /// Renumber `src`'s session generations to follow `dst`'s. A wire id's

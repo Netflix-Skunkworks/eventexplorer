@@ -20,10 +20,10 @@ use event_explorer::analysis::{
 };
 use event_explorer::elog_parser::*;
 use support::{
-    synthetic_elog_ella, synthetic_elog_fanout_backlog, synthetic_elog_fanout_node,
-    synthetic_elog_fanout_node_info, synthetic_elog_fanout_stats_only,
-    synthetic_elog_fanout_totals, BACKLOG_GAP_US, CAPTURE_START, ELLA_RELAY_PID,
-    ELLA_RELAY_SESSION,
+    synthetic_elog_ella, synthetic_elog_ella_origin, synthetic_elog_fanout_backlog,
+    synthetic_elog_fanout_node, synthetic_elog_fanout_node_info, synthetic_elog_fanout_stats_only,
+    synthetic_elog_fanout_totals, write_temp_elog, BACKLOG_GAP_US, CAPTURE_START, ELLA_ORIGIN_PID,
+    ELLA_RELAY_PID, ELLA_RELAY_SESSION,
 };
 
 #[test]
@@ -281,4 +281,83 @@ fn fanout_node_cumulative_totals_plot_as_rates() {
         .collect();
     assert_eq!(object_bytes, vec![0, 1_000_000, 1_000_000]);
     assert_eq!(ella.channels[&(ELLA_RELAY_PID, 5)].peak_subscribers, 4);
+}
+
+fn parse_ella(bytes: &[u8]) -> (EllaProfile, Vec<Provider>) {
+    let progress = LoadProgress::default();
+    let (_sessions, _nic, _pace, _cpu, _if, _tcp, ella, _nginx, _info, providers, _schema) =
+        parse_elog_bytes_with_progress(bytes, &progress).expect("parse ELLA origin fixture");
+    (ella, providers)
+}
+
+/// The events the `ella` provider took over, as decoded.
+fn moved_events(prof: &EllaProfile) -> Vec<String> {
+    prof.events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.payload,
+                EllaPayload::FrameSent { .. }
+                    | EllaPayload::ObjectTiming(_)
+                    | EllaPayload::HistorySend(_)
+                    | EllaPayload::SegmentFetch(_)
+            )
+        })
+        .map(|e| {
+            format!(
+                "{} {} {} {} {:?}",
+                e.ts, e.provider_id, e.session_id, e.event_id, e.payload
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn ella_origin_provider_joins_fanout_node_channel() {
+    let (old, _) = parse_ella(&synthetic_elog_ella_origin(false));
+    let (new, providers) = parse_ella(&synthetic_elog_ella_origin(true));
+    assert!(providers
+        .iter()
+        .any(|p| p.name == "ella" && p.id == ELLA_ORIGIN_PID));
+
+    let moved = moved_events(&old);
+    assert_eq!(moved.len(), 6, "{moved:#?}");
+    assert_eq!(moved_events(&new), moved);
+
+    let mut keys: Vec<_> = new.channels.keys().copied().collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec![(ELLA_RELAY_PID, ELLA_RELAY_SESSION)]);
+    let ch = &new.channels[&(ELLA_RELAY_PID, ELLA_RELAY_SESSION)];
+    assert_eq!(ch.channel_name, "live/1");
+    assert_eq!(new.frame_totals.len(), old.frame_totals.len());
+}
+
+/// `elog_cli` prints the same ELLA views for a capture taken before and
+/// after the provider split. The File Info block lists the providers, so
+/// it differs.
+#[test]
+fn ella_origin_cli_views_match_unsplit_capture() {
+    let old = write_temp_elog(
+        "ella_origin_unsplit.elog",
+        &synthetic_elog_ella_origin(false),
+    );
+    let new = write_temp_elog("ella_origin_split.elog", &synthetic_elog_ella_origin(true));
+    for cmd in ["ella", "ellastats", "ellaevents", "ellarings"] {
+        let run = |path: &std::path::Path| {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_elog_cli"))
+                .arg(path)
+                .arg(cmd)
+                .output()
+                .expect("run elog_cli");
+            assert!(out.status.success(), "elog_cli {cmd} failed");
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            match text.find("\n\n") {
+                Some(i) if text.starts_with("=== File Info ===") => text[i + 2..].to_string(),
+                _ => text,
+            }
+        };
+        let before = run(&old);
+        assert!(!before.trim().is_empty(), "elog_cli {cmd} printed nothing");
+        assert_eq!(run(&new), before, "elog_cli {cmd} differs after the split");
+    }
 }

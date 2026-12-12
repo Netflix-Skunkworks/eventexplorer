@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Decode the ELLA origin's `ella` provider. ella-server now logs
+  `OBJECT_TIMING`, `FRAME_SENT`, `HISTORY_PREFETCH`, `HISTORY_SEND` and
+  `SEGMENT_FETCH` (and later `PACER_STATS`) there, with the `fanout_node`
+  ids and layouts. Each channel session joins the `fanout_node` channel
+  through its `SESSION_CREATE` (`instance_id`, `channel_id`) and the
+  matching `CHANNEL_ID_ASSIGNED`, so the ELLA views read the same for
+  captures from before and after the split.
+
 ## [1.6.5] - 2026-12-09
 
 ### Added

@@ -275,6 +275,7 @@ fn scan_file(
                         }
                     }
                     ProviderKind::EllaRelay => ella_relay_event_name(eid).to_string(),
+                    ProviderKind::Ella => ella_origin_event_name(eid).to_string(),
                     _ => format!("id_{eid}"),
                 });
             if let Some(s) = schema {
