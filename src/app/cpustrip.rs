@@ -1264,8 +1264,8 @@ impl CpuBusyStripView {
             &self.x_axis_title,
             utc_axis_origin,
         )]);
-        if utc_axis_origin.is_some() {
-            plot = plot.x_grid_spacer(utc_x_grid_spacer);
+        if let Some(o) = utc_axis_origin {
+            plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
         }
 
         // Capture the fixed y-bounds for the overlay polygon so we never
@@ -1952,8 +1952,8 @@ impl TopProcessesStripView {
             &self.x_axis_title,
             utc_axis_origin,
         )]);
-        if utc_axis_origin.is_some() {
-            plot = plot.x_grid_spacer(utc_x_grid_spacer);
+        if let Some(o) = utc_axis_origin {
+            plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
         }
 
         let band_y_lo = 0.0_f64;

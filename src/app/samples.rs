@@ -149,27 +149,115 @@ pub(crate) fn agg_x_time_axis(utc_origin: Option<u64>) -> AxisHints {
         })
 }
 
-/// Custom x grid spacer for UTC-mode time axes: the normal
-/// `log_grid_spacer(10)` picks, plus one extra mark pinned to the
-/// current view's left edge with a `step_size` of `f64::INFINITY` so
-/// egui_plot's per-tick width check (which skips any label wider than
-/// `dpos_dvalue * step_size`) never culls it. That guarantees the axis
-/// always has a mark at the left edge for [`format_time_axis_tick`] to
-/// render its `UTC+` anchor on, even when the view doesn't start on a
-/// "nice" round number (a zoomed window, or a strip whose data starts a
-/// beat after the shared `t=0`). No-op when not in UTC mode — callers
-/// only attach this via `Plot::x_grid_spacer` when `utc_origin.is_some()`.
-pub(crate) fn utc_x_grid_spacer(input: GridInput) -> Vec<GridMark> {
-    let (lo, hi) = input.bounds;
-    let mut marks = log_grid_spacer(10)(input);
-    let eps = (hi - lo).abs().max(1.0) * 1e-6;
-    if !marks.iter().any(|m| (m.value - lo).abs() < eps) {
-        marks.push(GridMark {
-            value: lo,
-            step_size: f64::INFINITY,
-        });
+/// Wall-clock tick steps (seconds) a UTC time axis may use; past the end
+/// it continues in whole days.
+const UTC_TICK_STEPS: &[f64] = &[
+    0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0,
+    120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0,
+];
+
+/// Pixel gap between labeled ticks: wide enough for an `HH:MM:SS` label
+/// (or `HH:MM:SS.mmm` below one second) plus padding, so egui_plot's
+/// per-tick width check never culls an individual label.
+fn utc_label_min_px(step_secs: f64) -> f64 {
+    if step_secs < 1.0 {
+        92.0
+    } else {
+        64.0
     }
-    marks
+}
+
+/// Smallest [`UTC_TICK_STEPS`] entry whose on-screen spacing fits a label.
+fn utc_major_step(px_per_sec: f64) -> f64 {
+    for &s in UTC_TICK_STEPS {
+        if s * px_per_sec >= utc_label_min_px(s) {
+            return s;
+        }
+    }
+    let day = 86400.0;
+    let mut days = 2.0;
+    while days * day * px_per_sec < utc_label_min_px(day) {
+        days *= 2.0;
+    }
+    days * day
+}
+
+/// Unlabeled minor grid step inside `major`: the largest divisor of it
+/// that sits under egui_plot's 36 px label threshold, or `None` when
+/// even that would be denser than 8 px.
+fn utc_minor_step(major: f64, px_per_sec: f64) -> Option<f64> {
+    UTC_TICK_STEPS
+        .iter()
+        .rev()
+        .copied()
+        .filter(|&s| s < major && s * px_per_sec < 36.0)
+        .find(|&s| {
+            let r = major / s;
+            (r - r.round()).abs() < 1e-9
+        })
+        .filter(|&s| s * px_per_sec >= 8.0)
+}
+
+/// Marks at every multiple of `step_us` in absolute UTC microseconds
+/// within `[lo, hi]` (seconds relative to `origin_us`), skipping those
+/// that also land on a multiple of `skip_us`.
+fn push_utc_marks(
+    out: &mut Vec<GridMark>,
+    origin_us: u64,
+    (lo, hi): (f64, f64),
+    step_us: i64,
+    skip_us: Option<i64>,
+) {
+    let origin = origin_us as i64;
+    let lo_us = origin + (lo * 1e6).floor() as i64;
+    let hi_us = origin + (hi * 1e6).ceil() as i64;
+    let mut t = lo_us.div_euclid(step_us) * step_us;
+    if t < lo_us {
+        t += step_us;
+    }
+    while t <= hi_us {
+        if skip_us.is_none_or(|m| t.rem_euclid(m) != 0) {
+            out.push(GridMark {
+                value: (t - origin) as f64 / 1e6,
+                step_size: step_us as f64 / 1e6,
+            });
+        }
+        t += step_us;
+    }
+}
+
+/// Custom x grid spacer for UTC-mode time axes, given `origin_us` (the
+/// wall-clock time at x = 0, see [`utc_axis_origin`]). Labeled ticks
+/// fall on round wall-clock times (every 5 s, 1 min, 15 min, 1 h, …) at
+/// one uniform step sized so every label fits, with unlabeled minor grid
+/// lines between them. One extra mark sits at the view's left edge with
+/// a `step_size` of `f64::INFINITY` so egui_plot never culls it;
+/// [`format_time_axis_tick`] renders the row's `UTC+` anchor there.
+pub(crate) fn utc_x_grid_spacer(origin_us: u64) -> impl Fn(GridInput) -> Vec<GridMark> {
+    move |input: GridInput| {
+        let (lo, hi) = input.bounds;
+        let mut marks = Vec::new();
+        if hi > lo && input.base_step_size > 0.0 {
+            // `base_step_size` is egui_plot's 8 px minimum grid spacing in
+            // data units (`Plot::grid_spacing` is left at its default).
+            let px_per_sec = 8.0 / input.base_step_size;
+            let major = utc_major_step(px_per_sec);
+            let major_us = (major * 1e6).round() as i64;
+            push_utc_marks(&mut marks, origin_us, (lo, hi), major_us, None);
+            if let Some(minor) = utc_minor_step(major, px_per_sec) {
+                let minor_us = (minor * 1e6).round() as i64;
+                push_utc_marks(&mut marks, origin_us, (lo, hi), minor_us, Some(major_us));
+            }
+        }
+        let eps = (hi - lo).abs().max(1.0) * 1e-6;
+        if !marks.iter().any(|m| (m.value - lo).abs() < eps) {
+            marks.push(GridMark {
+                value: lo,
+                step_size: f64::INFINITY,
+            });
+        }
+        marks
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -826,8 +914,8 @@ pub(crate) fn draw_series_plot_marked(
         .allow_boxed_zoom(false)
         .allow_double_click_reset(false);
     plot = maybe_legend(plot, cursor.show_legends);
-    if cursor.utc_origin.is_some() {
-        plot = plot.x_grid_spacer(utc_x_grid_spacer);
+    if let Some(o) = cursor.utc_origin {
+        plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
     }
     let resp = plot.show(ui, |plot_ui| {
         plot_ui.set_plot_bounds(PlotBounds::from_min_max([x_lo, y_lo], [x_hi, y_hi]));
@@ -1062,8 +1150,8 @@ fn draw_protocol_stack(
         .allow_boxed_zoom(false)
         .allow_double_click_reset(false);
     plot = maybe_legend(plot, cursor.show_legends);
-    if cursor.utc_origin.is_some() {
-        plot = plot.x_grid_spacer(utc_x_grid_spacer);
+    if let Some(o) = cursor.utc_origin {
+        plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
     }
 
     let resp = plot.show(ui, |plot_ui| {
@@ -1302,8 +1390,8 @@ pub(crate) fn draw_named_stack(
         .allow_drag(false)
         .allow_boxed_zoom(false)
         .allow_double_click_reset(false);
-    if cursor.utc_origin.is_some() {
-        plot = plot.x_grid_spacer(utc_x_grid_spacer);
+    if let Some(o) = cursor.utc_origin {
+        plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
     }
 
     let resp = plot.show(ui, |plot_ui| {
@@ -2565,8 +2653,8 @@ fn draw_bucket_stack(
         .allow_boxed_zoom(false)
         .allow_double_click_reset(false);
     plot = maybe_legend(plot, cursor.show_legends);
-    if cursor.utc_origin.is_some() {
-        plot = plot.x_grid_spacer(utc_x_grid_spacer);
+    if let Some(o) = cursor.utc_origin {
+        plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
     }
     // The plot only lays out the axes and reports the transform; the bands
     // are painted as one mesh per bucket below.
@@ -3601,5 +3689,60 @@ mod si_tick_tests {
         assert_eq!(fmt_si_tick(1_500_000.0, &(0.0..=2e6)), "1.5M");
         assert_eq!(fmt_si_tick(800.0, &(0.0..=999.0)), "800");
         assert_eq!(fmt_si_tick(0.25, &(0.0..=1.0)), "0.25");
+    }
+}
+
+#[cfg(test)]
+mod utc_spacer_tests {
+    use super::*;
+
+    fn majors(origin_us: u64, bounds: (f64, f64), width_px: f64) -> Vec<GridMark> {
+        let base_step_size = (bounds.1 - bounds.0) / width_px * 8.0;
+        let marks = utc_x_grid_spacer(origin_us)(GridInput {
+            bounds,
+            base_step_size,
+        });
+        let top = marks
+            .iter()
+            .filter(|m| m.step_size.is_finite())
+            .map(|m| m.step_size)
+            .fold(0.0, f64::max);
+        marks.into_iter().filter(|m| m.step_size == top).collect()
+    }
+
+    #[test]
+    fn hour_capture_gets_round_evenly_spaced_labels() {
+        // 13:59:47.250 UTC origin, one-hour capture, 1200 px wide.
+        let origin = (13 * 3600 + 59 * 60 + 47) * 1_000_000 + 250_000;
+        let m = majors(origin, (0.0, 3600.0), 1200.0);
+        assert!(m.len() >= 8, "{} labels", m.len());
+        let step = m[0].step_size;
+        assert_eq!(step, 300.0, "1200 px / 1 h");
+        for w in m.windows(2) {
+            assert!((w[1].value - w[0].value - step).abs() < 1e-6);
+        }
+        for mk in &m {
+            let utc_us = origin as f64 + mk.value * 1e6;
+            assert!((utc_us / 1e6 % step).abs() < 1e-3, "{}", mk.value);
+        }
+    }
+
+    #[test]
+    fn multi_day_view_still_labels() {
+        let m = majors(1_797_000_000_000_000, (0.0, 3.0 * 86400.0), 900.0);
+        assert!(m.len() >= 6, "{} labels", m.len());
+        assert!(m[0].step_size * 900.0 / (3.0 * 86400.0) >= utc_label_min_px(m[0].step_size));
+    }
+
+    #[test]
+    fn left_edge_anchor_always_present() {
+        let lo = 12.345;
+        let marks = utc_x_grid_spacer(1_000_000)(GridInput {
+            bounds: (lo, lo + 2.0),
+            base_step_size: 2.0 / 800.0 * 8.0,
+        });
+        assert!(marks
+            .iter()
+            .any(|m| m.value == lo && m.step_size.is_infinite()));
     }
 }

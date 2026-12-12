@@ -3904,8 +3904,8 @@ impl EventExplorerApp {
                 .custom_y_axes(vec![y_axis_count])
                 .y_grid_spacer(nice_y_grid_spacer);
             count_plot = maybe_legend(count_plot, self.show_legends);
-            if agg_utc_origin.is_some() {
-                count_plot = count_plot.x_grid_spacer(utc_x_grid_spacer);
+            if let Some(o) = agg_utc_origin {
+                count_plot = count_plot.x_grid_spacer(utc_x_grid_spacer(o));
             }
             let resp = count_plot.show(ui, |plot_ui| {
                     if !agg.session_count_paced.is_empty() {
@@ -4535,8 +4535,8 @@ impl EventExplorerApp {
             .custom_y_axes(vec![agg_y_axis(y_label)])
             .y_grid_spacer(nice_y_grid_spacer);
         plot = maybe_legend(plot, cursor.show_legends);
-        if cursor.utc_origin.is_some() {
-            plot = plot.x_grid_spacer(utc_x_grid_spacer);
+        if let Some(o) = cursor.utc_origin {
+            plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
         }
         let resp = plot.show(ui, |plot_ui| {
             plot_ui.set_plot_bounds(PlotBounds::from_min_max([seed.0, 0.0], [seed.1, y_top]));
@@ -4729,8 +4729,8 @@ impl EventExplorerApp {
             .custom_y_axes(vec![agg_y_axis("Connections")])
             .y_grid_spacer(nice_y_grid_spacer);
         tcp_states_plot = maybe_legend(tcp_states_plot, cursor.show_legends);
-        if cursor.utc_origin.is_some() {
-            tcp_states_plot = tcp_states_plot.x_grid_spacer(utc_x_grid_spacer);
+        if let Some(o) = cursor.utc_origin {
+            tcp_states_plot = tcp_states_plot.x_grid_spacer(utc_x_grid_spacer(o));
         }
         let resp = tcp_states_plot.show(ui, |plot_ui| {
             plot_ui.set_plot_bounds(PlotBounds::from_min_max([seed.0, 0.0], [seed.1, y_top]));
@@ -6202,8 +6202,8 @@ impl EventExplorerApp {
                 });
             }
             plot = plot.custom_x_axes(vec![axis]);
-            if utc_origin.is_some() {
-                plot = plot.x_grid_spacer(utc_x_grid_spacer);
+            if let Some(o) = utc_origin {
+                plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
             }
             plot
         };

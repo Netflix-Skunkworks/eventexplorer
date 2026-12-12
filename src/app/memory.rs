@@ -116,8 +116,8 @@ impl EventExplorerApp {
             .allow_drag(false)
             .allow_boxed_zoom(false)
             .allow_double_click_reset(false);
-        if cursor.utc_origin.is_some() {
-            plot = plot.x_grid_spacer(utc_x_grid_spacer);
+        if let Some(o) = cursor.utc_origin {
+            plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
         }
 
         let resp = plot.show(ui, |plot_ui| {
@@ -253,8 +253,8 @@ impl EventExplorerApp {
             .allow_boxed_zoom(false)
             .allow_double_click_reset(false);
         plot = maybe_legend(plot, cursor.show_legends);
-        if cursor.utc_origin.is_some() {
-            plot = plot.x_grid_spacer(utc_x_grid_spacer);
+        if let Some(o) = cursor.utc_origin {
+            plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
         }
 
         let resp = plot.show(ui, |plot_ui| {

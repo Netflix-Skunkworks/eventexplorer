@@ -1001,8 +1001,8 @@ fn draw_object_id_strip(
         .allow_boxed_zoom(false)
         .allow_double_click_reset(false);
     plot = maybe_legend(plot, false);
-    if cursor.utc_origin.is_some() {
-        plot = plot.x_grid_spacer(utc_x_grid_spacer);
+    if let Some(o) = cursor.utc_origin {
+        plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
     }
     let color_a = COLOR_OBJ_TIMELINE_A;
     let color_b = COLOR_OBJ_TIMELINE_B;
@@ -1270,8 +1270,8 @@ fn draw_frame_id_strip(
         .allow_boxed_zoom(false)
         .allow_double_click_reset(false);
     plot = maybe_legend(plot, false);
-    if cursor.utc_origin.is_some() {
-        plot = plot.x_grid_spacer(utc_x_grid_spacer);
+    if let Some(o) = cursor.utc_origin {
+        plot = plot.x_grid_spacer(utc_x_grid_spacer(o));
     }
     let sub = analysis::frame_span_sublanes(prof, spans);
     let stripe = analysis::frame_span_stripe(spans);

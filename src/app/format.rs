@@ -173,9 +173,10 @@ pub fn format_tooltip_utc(seconds: f64, origin_utc_us: u64, precision_secs: f64)
 /// a strip whose data doesn't begin exactly at trace `t=0` — so the
 /// anchor is never lost to a coincidence of the grid spacer's "nice"
 /// numbers. [`utc_x_grid_spacer`] guarantees a mark actually exists
-/// there to format. Marks closer than ~1.35 grid steps to that edge
-/// are unlabeled: egui_plot centers each galley on its tick, and the
+/// there to format. A mark less than one labeled step from that edge
+/// is unlabeled: egui_plot centers each galley on its tick, and the
 /// extra `UTC+` width would otherwise paint on top of the next clock.
+/// That spacer sizes the step so one step clears both half-labels.
 pub fn format_time_axis_tick(
     mark_value: f64,
     mark_step_size: f64,
@@ -187,7 +188,7 @@ pub fn format_time_axis_tick(
     let start = *range.start();
     if (mark_value - start).abs() < eps {
         format_tooltip_utc(mark_value, origin_utc_us, view_secs / 6.0)
-    } else if mark_value > start && (mark_value - start) < mark_step_size * 1.35 {
+    } else if mark_value > start && (mark_value - start) < mark_step_size * 0.999 {
         String::new()
     } else {
         format_axis_utc(mark_value, origin_utc_us, mark_step_size)
@@ -296,7 +297,7 @@ mod tests {
         let step = 100.0;
         let edge = format_time_axis_tick(0.0, f64::INFINITY, origin, &range);
         assert!(edge.starts_with("UTC+"), "{edge}");
-        assert!(format_time_axis_tick(100.0, step, origin, &range).is_empty());
+        assert!(format_time_axis_tick(90.0, step, origin, &range).is_empty());
         let later = format_time_axis_tick(200.0, step, origin, &range);
         assert!(!later.is_empty(), "{later}");
         assert!(!later.starts_with("UTC+"), "{later}");

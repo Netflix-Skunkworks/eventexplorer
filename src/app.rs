@@ -73,8 +73,8 @@ pub(crate) use eframe::egui;
 pub(crate) use egui::{Align2, Color32, RichText, Stroke, Vec2b};
 pub(crate) use egui_extras::{Column, TableBuilder};
 pub(crate) use egui_plot::{
-    log_grid_spacer, AxisHints, Corner, GridInput, GridMark, Legend, Line, MarkerShape, Plot,
-    PlotBounds, PlotMemory, PlotPoint, PlotPoints, Points, Polygon,
+    AxisHints, Corner, GridInput, GridMark, Legend, Line, MarkerShape, Plot, PlotBounds,
+    PlotMemory, PlotPoint, PlotPoints, Points, Polygon,
 };
 
 pub(crate) use crate::analysis::{
