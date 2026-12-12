@@ -111,7 +111,13 @@ pub fn cmd_percore(profile: &CpuProfile, capture_start_us: u64, args: &[String])
     }
 
     if let Some(bin_s) = bin_csv_s {
-        print_bin_csv(profile, capture_start_us, &windowed, bin_s, filter_lc.as_deref());
+        print_bin_csv(
+            profile,
+            capture_start_us,
+            &windowed,
+            bin_s,
+            filter_lc.as_deref(),
+        );
         return;
     }
 
