@@ -21,9 +21,11 @@ use super::*;
 // `CPU_INFO.pmchz` is the rate when the session was created. A later
 // `kern.eventlog.cpu.pmchz` write re-arms the sampler at the new rate
 // without a fresh CPU_INFO, so the header can be wrong for part or all
-// of a capture. Samples are delivered on the sampler's own period, so
-// the most common short gap between consecutive samples on one CPU is
-// that period.
+// of a capture. The sampler counts unhalted cycles (TSC / pmchz per
+// sample), so a busy CPU's period also stretches and shrinks with its
+// clock. Back-to-back samples on a CPU that stayed busy land in one
+// narrow, tick-quantized gap cluster at that period; a partly idle CPU
+// spreads its gaps over a wide hump that says nothing about the rate.
 // ---------------------------------------------------------------------------
 
 /// The cpu sampler rate in effect from `start_us` until the next
@@ -56,6 +58,7 @@ const MIN_PERIOD_GAPS: u32 = 20;
 const MIN_PERIOD_SHARE: f64 = 0.005;
 const NOMINAL_SNAP: f64 = 0.05;
 const SLOWER_WINDOWS: usize = 3;
+const SHARP_CONTRAST: f64 = 4.0;
 
 /// Log-spaced gap bucket, 2% wide.
 fn gap_bucket(gap_us: u64) -> i32 {
@@ -84,7 +87,23 @@ fn window_period(hist: &GapHist, n: u32) -> Option<f64> {
     let (c, sum) = (peak - 5..=peak + 5)
         .filter_map(|b| hist.get(&b))
         .fold((0u32, 0u64), |(c, s), &(bc, bs)| (c + bc, s + bs));
-    Some(sum as f64 / c as f64)
+    is_sharp(hist, peak).then(|| sum as f64 / c as f64)
+}
+
+/// True when the buckets around `peak` stand well above the buckets
+/// 6-16% to either side, i.e. a sampler period rather than the busy-gap
+/// hump of partly idle CPUs.
+fn is_sharp(hist: &GapHist, peak: i32) -> bool {
+    let count = |r: std::ops::RangeInclusive<i32>| -> f64 {
+        let n = r.clone().count() as f64;
+        r.filter_map(|b| hist.get(&b))
+            .map(|&(c, _)| c as f64)
+            .sum::<f64>()
+            / n
+    };
+    let core = count(peak - 1..=peak + 1);
+    let side = count(peak - 8..=peak - 3).max(count(peak + 3..=peak + 8));
+    core >= SHARP_CONTRAST * side.max(1.0)
 }
 
 /// Gaps in `hist` within one bucket of `period_us`.
@@ -97,7 +116,11 @@ fn gaps_near(hist: &GapHist, period_us: f64) -> u32 {
 }
 
 /// Sampler-rate timeline for `samples` (sorted by `ts`). Each 10 s
-/// window's period is the shortest well-populated same-CPU sample gap.
+/// window's period is the shortest well-populated, sharp same-CPU
+/// sample gap cluster; a window with only a broad hump has none and
+/// keeps the current period. The timeline starts at the first measured
+/// period. A shorter period (a clock boost, or a faster pmchz) applies
+/// to its own window and becomes current after three windows in a row.
 /// A longer period replaces the current one only after three windows
 /// with none of the current period's gaps, because a window can lack
 /// back-to-back samples without the rate changing. A rate within 5% of
@@ -138,7 +161,7 @@ pub fn detect_sample_rates(
         .zip(&counts)
         .map(|(h, &n)| window_period(h, n))
         .collect();
-    let Some(mut period) = periods.iter().flatten().copied().reduce(f64::min) else {
+    let Some(mut period) = periods.iter().flatten().copied().next() else {
         return SampleRateSegment::uniform(nominal);
     };
     let to_hz = |period: f64| {
@@ -150,13 +173,22 @@ pub fn detect_sample_rates(
     };
     let mut window_hz = Vec::with_capacity(windows.len());
     let mut slower = 0usize;
+    let mut faster = 0usize;
     for (i, (hist, p)) in windows.iter().zip(&periods).enumerate() {
         match *p {
             Some(p) if p < period / 1.1 => {
-                period = p;
                 slower = 0;
+                faster += 1;
+                if faster == SLOWER_WINDOWS {
+                    period = p;
+                    faster = 0;
+                } else {
+                    window_hz.push(to_hz(p));
+                    continue;
+                }
             }
             Some(p) if p > period * 1.1 && gaps_near(hist, period) == 0 => {
+                faster = 0;
                 slower += 1;
                 if slower == SLOWER_WINDOWS {
                     period = p;
@@ -166,7 +198,10 @@ pub fn detect_sample_rates(
                     slower = 0;
                 }
             }
-            _ => slower = 0,
+            _ => {
+                slower = 0;
+                faster = 0;
+            }
         }
         window_hz.push(to_hz(period));
     }
@@ -237,6 +272,50 @@ mod tests {
         );
         let busy = expected_samples(&rates, 25_000_000, 35_000_000);
         assert!((busy - 150.0).abs() < 1e-9);
+    }
+
+    /// Partly idle CPUs: gaps spread over 100-160 ms with no period.
+    fn hump_cpus(cpus: std::ops::Range<u16>, end_us: u64) -> Vec<CpuStackSample> {
+        let mut out = Vec::new();
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for cpu in cpus {
+            let mut ts = cpu as u64 * 1_000;
+            while ts < end_us {
+                out.extend(busy_cpu(cpu, ts, ts + 1, 1));
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                ts += 100_000 + x % 60_000;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn clock_boost_window_does_not_stick() {
+        let mut samples = busy_cpu(0, 0, 120_000_000, 64_000);
+        for cpu in 1..40 {
+            samples.extend(busy_cpu(cpu, 50_000_000, 60_000_000, 50_000));
+        }
+        samples.extend(hump_cpus(40..120, 120_000_000));
+        samples.sort_by_key(|s| s.ts);
+        let rates: Vec<(u64, u32)> = detect_sample_rates(&samples, Some(25))
+            .iter()
+            .map(|r| (r.start_us, r.hz))
+            .collect();
+        assert_eq!(rates, vec![(0, 16), (50_000_000, 20), (60_000_000, 16)]);
+    }
+
+    #[test]
+    fn busy_gap_hump_keeps_rate() {
+        let mut samples = busy_cpu(0, 0, 30_000_000, 64_000);
+        samples.extend(hump_cpus(1..120, 120_000_000));
+        samples.sort_by_key(|s| s.ts);
+        let rates: Vec<(u64, u32)> = detect_sample_rates(&samples, Some(25))
+            .iter()
+            .map(|r| (r.start_us, r.hz))
+            .collect();
+        assert_eq!(rates, vec![(0, 16)]);
     }
 
     #[test]
