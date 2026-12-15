@@ -70,6 +70,7 @@ pub const NGINX_EVENT_NAMES: &[(u32, &str)] = &[
     (EVT_NGINX_CACHE_SAMPLE, "CACHE_SAMPLE"),
     (EVT_NGINX_CONN_START, "CONN_START"),
     (EVT_NGINX_CONN_END, "CONN_END"),
+    (EVT_NGINX_CONN_DUMP, "CONN_DUMP"),
     (EVT_NGINX_TLS_HANDSHAKE_DONE, "TLS_HANDSHAKE_DONE"),
     (EVT_NGINX_TLS_HANDSHAKE_FAIL, "TLS_HANDSHAKE_FAIL"),
     (EVT_NGINX_SENDFILE_BUSY_DEFER, "SENDFILE_BUSY_DEFER"),
@@ -278,6 +279,11 @@ pub fn ingest_nginx(
             err_source: r
                 .has("err_source")
                 .then(|| enum_str(&r, "err_source", r.u8("err_source", 0) as u32, ERR_SOURCES)),
+        },
+        EVT_NGINX_CONN_DUMP if r.typed() || size >= 12 => NginxPayload::ConnDump {
+            conns: r.u32("conns", 0),
+            requests: r.u32("requests", 4),
+            dump_us: r.u32("dump_us", 8),
         },
         EVT_NGINX_TLS_HANDSHAKE_DONE if r.typed() || size >= 71 => {
             NginxPayload::TlsHandshakeDone(NginxTlsInfo {

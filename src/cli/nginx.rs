@@ -208,6 +208,22 @@ pub fn cmd_nginx_diag(prof: &NginxProfile, capture_start: u64) {
         print_counts("reload failures", &d.db_reopen_failures);
     }
 
+    if !d.conn_dumps.is_empty() {
+        println!();
+        println!("=== nginx state dumps ({}) ===", d.conn_dumps.len());
+        for c in &d.conn_dumps {
+            let per_conn = if c.conns == 0 {
+                "-".to_string()
+            } else {
+                format!("{:.1}", c.dump_us as f64 / c.conns as f64)
+            };
+            println!(
+                "  {:>10.3}  {:#x}  tid {:<8} {:>6} conns {:>6} requests {:>8} us  {} us/conn",
+                c.ts_s, c.session_id, c.tid, c.conns, c.requests, c.dump_us, per_conn
+            );
+        }
+    }
+
     println!();
     println!("=== nginx worker stalls ({}) ===", d.stalls.len());
     for s in &d.stalls {
@@ -621,6 +637,11 @@ pub fn nginx_event_detail(p: &NginxPayload, sample_fields: &[String]) -> String 
             }
             s
         }
+        NginxPayload::ConnDump {
+            conns,
+            requests,
+            dump_us,
+        } => format!("conns={conns} requests={requests} dump={dump_us}us"),
         NginxPayload::TlsHandshakeDone(t) => format!(
             "{} {} alpn={} flags={} handshake={}ms",
             nginx_tls_version_name(t.version),

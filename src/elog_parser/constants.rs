@@ -763,6 +763,8 @@ pub const EVT_NGINX_CACHE_SAMPLE: u32 = 105;
 // Connection lifecycle.
 pub const EVT_NGINX_CONN_START: u32 = 200;
 pub const EVT_NGINX_CONN_END: u32 = 201;
+// Once per worker, on the worker session, after a dump_state replay.
+pub const EVT_NGINX_CONN_DUMP: u32 = 202;
 pub const EVT_NGINX_TLS_HANDSHAKE_DONE: u32 = 300;
 pub const EVT_NGINX_TLS_HANDSHAKE_FAIL: u32 = 301;
 // Disk back-pressure and errors on the connection session.

@@ -1080,6 +1080,7 @@ pub fn nginx_has_hardcoded_decoder(event_id: u32) -> bool {
             | EVT_NGINX_CACHE_SAMPLE
             | EVT_NGINX_CONN_START
             | EVT_NGINX_CONN_END
+            | EVT_NGINX_CONN_DUMP
             | EVT_NGINX_TLS_HANDSHAKE_DONE
             | EVT_NGINX_TLS_HANDSHAKE_FAIL
             | EVT_NGINX_SENDFILE_BUSY_DEFER
@@ -1293,6 +1294,14 @@ pub static NGINX_EXPECTED: &[ExpectedEvent] = &[
             ExpectedField::new("duration_ms", 13, 4),
             ExpectedField::optional("sys_errno", 17, 4),
             ExpectedField::optional("err_source", 21, 1),
+        ],
+    },
+    ExpectedEvent {
+        event_id: EVT_NGINX_CONN_DUMP,
+        fields: &[
+            ExpectedField::new("conns", 0, 4),
+            ExpectedField::new("requests", 4, 4),
+            ExpectedField::new("dump_us", 8, 4),
         ],
     },
     ExpectedEvent {

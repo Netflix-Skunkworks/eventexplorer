@@ -1451,8 +1451,9 @@ impl EllaProfile {
 
 /// Request-layer payload for one `nginx` event. Envelope `session_id` is
 /// the TCP connection; `request` distinguishes keepalive / HTTP/2 streams.
-/// Worker-wide events (`Sample`, `WorkerStall`, `AioSyncFallback`) arrive
-/// on special sessions (top bit set) instead of a connection.
+/// Worker-wide events (`Sample`, `ConnDump`, `WorkerStall`,
+/// `AioSyncFallback`) arrive on special sessions (top bit set) instead of a
+/// connection.
 #[derive(Debug, Clone)]
 pub enum NginxPayload {
     RequestStart {
@@ -1562,6 +1563,12 @@ pub enum NginxPayload {
         bytes_received: u64,
         /// Upstream response headers; `None` on captures predating them.
         response: Option<NginxUpstreamResponse>,
+    },
+    /// Totals of a dump_state replay, on the worker session.
+    ConnDump {
+        conns: u32,
+        requests: u32,
+        dump_us: u32,
     },
     WorkerStall {
         stall_ms: u32,

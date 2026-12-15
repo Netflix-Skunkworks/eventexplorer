@@ -912,3 +912,70 @@ fn v4_subsystem_samples_plot_like_v3() {
     assert!((held[0].1 - 6.0).abs() < 1e-9);
     assert!(open(1.002, 1.003).is_empty());
 }
+
+/// ocafw #6323's schema (v5): a connection plus one CONN_DUMP per worker.
+fn v5_events() -> Vec<NginxSchemaEvent> {
+    let dump = |conns: u32, requests: u32, dump_us: u32| {
+        Packed::new().u32(conns).u32(requests).u32(dump_us).done()
+    };
+    vec![
+        (500, CONN, 200, Packed::new().u16(443).u8(1).done()),
+        (1_000, CONN, 0, request_start(1, "/range/abc")),
+        (2_000, WORKER + 1, 202, dump(0, 0, 3)),
+        (2_100, WORKER, 202, dump(40, 12, 850)),
+        (
+            3_000,
+            CONN,
+            201,
+            Packed::new()
+                .u8(7)
+                .u32(1)
+                .u64(4096)
+                .u32(2)
+                .i32(0)
+                .u8(0)
+                .done(),
+        ),
+    ]
+}
+
+#[test]
+fn v5_conn_dump_decodes_per_worker() {
+    let bytes = synthetic_elog_nginx_schema(NGINX_BLOB_V5, &v5_events());
+    let (nginx, providers) = parse(&bytes);
+    let p = providers.iter().find(|p| p.name == "nginx").unwrap();
+    assert!(
+        p.schema_divergent_events.is_empty(),
+        "{:?}",
+        p.schema_divergent_events
+    );
+    assert!(p.schema_new_fields.is_empty(), "{:?}", p.schema_new_fields);
+    assert_eq!(nginx.events.len(), v5_events().len());
+
+    let dumps: Vec<_> = nginx
+        .events
+        .iter()
+        .filter(|e| e.event_id == EVT_NGINX_CONN_DUMP)
+        .collect();
+    assert_eq!(dumps.len(), 2);
+    assert_eq!(dumps[1].session_id, WORKER);
+    assert!(matches!(
+        dumps[1].payload,
+        NginxPayload::ConnDump {
+            conns: 40,
+            requests: 12,
+            dump_us: 850
+        }
+    ));
+    assert!(!nginx.conns.contains_key(&(NGINX_SCHEMA_PID, WORKER)));
+    let conn = &nginx.conns[&(NGINX_SCHEMA_PID, CONN)];
+    assert_eq!(conn.close_reason.as_deref(), Some("PEER_CLOSED"));
+
+    let d = build_nginx_diag_summary(&nginx, CAPTURE_START);
+    let rows: Vec<_> = d
+        .conn_dumps
+        .iter()
+        .map(|c| (c.session_id, c.conns, c.requests, c.dump_us))
+        .collect();
+    assert_eq!(rows, [(WORKER + 1, 0, 0, 3), (WORKER, 40, 12, 850)]);
+}

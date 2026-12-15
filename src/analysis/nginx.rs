@@ -894,6 +894,17 @@ pub struct NginxStall {
     pub since: String,
 }
 
+/// One worker's `CONN_DUMP`, capture-relative seconds.
+#[derive(Debug, Clone)]
+pub struct NginxConnDump {
+    pub ts_s: f64,
+    pub session_id: u64,
+    pub tid: i32,
+    pub conns: u32,
+    pub requests: u32,
+    pub dump_us: u32,
+}
+
 /// Capture-wide rollup of the connection, TLS, disk, cache, upstream and
 /// worker events.
 #[derive(Debug, Clone, Default)]
@@ -932,6 +943,7 @@ pub struct NginxDiagSummary {
     pub aio_sync_read_us: u64,
     pub aio_sync_read_us_max: u32,
     pub stalls: Vec<NginxStall>,
+    pub conn_dumps: Vec<NginxConnDump>,
     /// CDB reload failures by `file step errno=N`.
     pub db_reopen_failures: NginxCounts,
     pub db_reopens: u64,
@@ -1109,6 +1121,18 @@ pub fn build_nginx_diag_summary(prof: &NginxProfile, t0_us: u64) -> NginxDiagSum
                     format!("{prev_file}:{prev_line} ({prev_func})")
                 },
             }),
+            NginxPayload::ConnDump {
+                conns,
+                requests,
+                dump_us,
+            } => out.conn_dumps.push(NginxConnDump {
+                ts_s: rel(e.ts),
+                session_id: e.session_id,
+                tid: e.tid,
+                conns: *conns,
+                requests: *requests,
+                dump_us: *dump_us,
+            }),
             NginxPayload::DbReopen {
                 open_us,
                 init_us,
@@ -1138,6 +1162,7 @@ pub fn build_nginx_diag_summary(prof: &NginxProfile, t0_us: u64) -> NginxDiagSum
         }
     }
     out.stalls.sort_by(|a, b| a.ts_s.total_cmp(&b.ts_s));
+    out.conn_dumps.sort_by(|a, b| a.ts_s.total_cmp(&b.ts_s));
 
     out.close_reasons = sorted_counts(close);
     out.tls_versions = sorted_counts(versions);
