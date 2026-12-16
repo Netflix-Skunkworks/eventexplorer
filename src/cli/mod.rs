@@ -189,7 +189,7 @@ fn print_usage() {
     eprintln!("                       short bad episode isn't diluted by a long healthy capture");
     eprintln!("  hptsgaps [exclude_last_secs]  Cross-check PROCESSING slot continuity for");
     eprintln!("                       silently-skipped wheel slots");
-    eprintln!("  percore [--filter S] [--timeline [N]] [--freq-scale] [--start-s S] [--end-s S]  Per-CPU busy%");
+    eprintln!("  percore [--filter S] [--timeline [N]] [--freq-scale [--ref-mhz M]] [--start-s S] [--end-s S]  Per-CPU busy%");
     eprintln!(
         "                       (whole capture, or windowed) + top thread per CPU. --filter S"
     );
@@ -202,7 +202,13 @@ fn print_usage() {
     eprintln!("                       CPUs-busy time series to check whether saturation was");
     eprintln!("                       sustained or bursty. --freq-scale multiplies busy% by the");
     eprintln!(
-        "                       same per-bin frequency scale the GUI uses. --start-s/--end-s"
+        "                       same per-bin frequency scale the GUI uses; --ref-mhz sets its"
+    );
+    eprintln!(
+        "                       reference MHz (default: CPU_INFO or the histogram peak)."
+    );
+    eprintln!(
+        "                       --start-s/--end-s"
     );
     eprintln!(
         "                       (trace-relative seconds) restrict every stat to that window."

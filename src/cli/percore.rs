@@ -50,6 +50,7 @@ pub fn cmd_percore(profile: &CpuProfile, capture_start_us: u64, args: &[String])
     let mut ts_start_us: u64 = 0;
     let mut ts_end_us: u64 = u64::MAX;
     let mut freq_scale = false;
+    let mut ref_mhz: Option<u16> = None;
     let mut bin_csv_s: Option<f64> = None;
     let mut i = 0;
     while i < args.len() {
@@ -62,6 +63,9 @@ pub fn cmd_percore(profile: &CpuProfile, capture_start_us: u64, args: &[String])
         } else if args[i] == "--freq-scale" {
             freq_scale = true;
             i += 1;
+        } else if args[i] == "--ref-mhz" {
+            ref_mhz = args.get(i + 1).and_then(|s| s.parse::<u16>().ok());
+            i += 2;
         } else if args[i] == "--timeline" {
             let n = args
                 .get(i + 1)
@@ -124,7 +128,10 @@ pub fn cmd_percore(profile: &CpuProfile, capture_start_us: u64, args: &[String])
     let hz = profile.kernel.as_ref().map(|k| k.sample_hz());
     let rates = &profile.rate_timeline();
     let rated = profile.kernel.as_ref().and_then(|k| k.rated_freq_mhz());
-    let bins = compute_cpu_usage_bins(&windowed, 1, rates, rated);
+    let mut bins = compute_cpu_usage_bins(&windowed, 1, rates, rated);
+    if let Some(r) = ref_mhz {
+        bins.retarget_freq_reference(r);
+    }
     if bins.is_empty() {
         eprintln!("No CPU samples to bin.");
         return;
@@ -205,7 +212,10 @@ pub fn cmd_percore(profile: &CpuProfile, capture_start_us: u64, args: &[String])
     }
 
     if let Some(n) = timeline_bins {
-        let tl = compute_cpu_usage_bins(&windowed, n, rates, rated);
+        let mut tl = compute_cpu_usage_bins(&windowed, n, rates, rated);
+        if let Some(r) = ref_mhz {
+            tl.retarget_freq_reference(r);
+        }
         println!();
         println!(
             "=== Aggregate CPUs-busy timeline ({} bins x {} ms, {} cores total, \
