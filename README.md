@@ -2,7 +2,7 @@
 
 **A desktop + CLI toolkit for analyzing FreeBSD EventLog (`.elog`) captures.**
 
-The FreeBSD [EventLog](https://man.freebsd.org/cgi/man.cgi?query=eventlog)
+The FreeBSD [EventLog](https://github.com/nibanks/freebsd-src/pull/7)
 framework writes binary logs of events, and any subsystem — in the kernel
 or in user space — can register as a *provider* and emit its own event
 schema into the same file. EventExplorer opens those captures (`.elog` and
