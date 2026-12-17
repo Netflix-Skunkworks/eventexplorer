@@ -424,7 +424,7 @@ impl EventExplorerApp {
                 let kind = self.active_plot_catalog_kind();
                 let heading = match kind {
                     Some(PlotCatalogKind::System) => "System plots",
-                    Some(PlotCatalogKind::Session) => "Session plots",
+                    Some(PlotCatalogKind::Session) => "TCP connection plots",
                     Some(PlotCatalogKind::EllaChannel) => "Fanout plots",
                     Some(PlotCatalogKind::Flame) => "Flame plots",
                     Some(PlotCatalogKind::Processes) => "Process plots",

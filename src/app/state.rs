@@ -3404,7 +3404,7 @@ impl EventExplorerApp {
         let shown = filtered.len();
 
         ui.horizontal(|ui| {
-            ui.heading(format!("Sessions ({shown})"));
+            ui.heading(format!("TCP Connections ({shown})"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.checkbox(
                     &mut self.filter_low_events,

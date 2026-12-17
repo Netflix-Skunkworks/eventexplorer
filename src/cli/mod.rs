@@ -204,12 +204,8 @@ fn print_usage() {
     eprintln!(
         "                       same per-bin frequency scale the GUI uses; --ref-mhz sets its"
     );
-    eprintln!(
-        "                       reference MHz (default: CPU_INFO or the histogram peak)."
-    );
-    eprintln!(
-        "                       --start-s/--end-s"
-    );
+    eprintln!("                       reference MHz (default: CPU_INFO or the histogram peak).");
+    eprintln!("                       --start-s/--end-s");
     eprintln!(
         "                       (trace-relative seconds) restrict every stat to that window."
     );

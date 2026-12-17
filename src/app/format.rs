@@ -286,9 +286,83 @@ pub fn fmt_count(n: u64) -> String {
     }
 }
 
+pub const TAB_LABEL_MAX_CHARS: usize = 24;
+
+/// Shortens a long label by replacing its middle with `…`.
+pub fn truncate_middle(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max || max < 3 {
+        return s.to_string();
+    }
+    let keep = max - 1;
+    let tail = keep / 2;
+    let head = keep - tail;
+    let mut out: String = s.chars().take(head).collect();
+    out.push('…');
+    out.extend(s.chars().skip(n - tail));
+    out
+}
+
+/// Compacts `[v6]:port` to the first and last two groups,
+/// e.g. `2600:…:a1b2:c3d4:443`. IPv4 remotes pass through.
+pub fn compact_remote(remote: &str) -> String {
+    let Some(rest) = remote.strip_prefix('[') else {
+        return remote.to_string();
+    };
+    let Some((addr, port)) = rest.split_once("]:") else {
+        return remote.to_string();
+    };
+    let groups: Vec<&str> = addr.split(':').filter(|g| !g.is_empty()).collect();
+    if groups.len() <= 3 {
+        return format!("{addr}:{port}");
+    }
+    let n = groups.len();
+    format!("{}:…:{}:{}:{port}", groups[0], groups[n - 2], groups[n - 1])
+}
+
+/// Tab label for an opened TCP connection: its custom name, else its
+/// remote, else its session ID, capped at `TAB_LABEL_MAX_CHARS`.
+pub fn tcp_tab_label(custom_name: Option<&str>, remote: &str, session_id: u64) -> String {
+    let full = match custom_name {
+        Some(name) => name.to_string(),
+        None if !remote.is_empty() => compact_remote(remote),
+        None => session_id.to_string(),
+    };
+    truncate_middle(&full, TAB_LABEL_MAX_CHARS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_tab_label_prefers_custom_then_remote_then_session_id() {
+        assert_eq!(tcp_tab_label(Some("mine"), "1.2.3.4:80", 7), "mine");
+        assert_eq!(
+            tcp_tab_label(None, "203.0.113.45:51234", 7),
+            "203.0.113.45:51234"
+        );
+        assert_eq!(tcp_tab_label(None, "", 7), "7");
+    }
+
+    #[test]
+    fn compact_remote_shortens_ipv6_only() {
+        assert_eq!(
+            compact_remote("[2600:1f18:4a3:6b00:a1b2:c3d4:e5f6:789a]:443"),
+            "2600:…:e5f6:789a:443"
+        );
+        assert_eq!(compact_remote("[::1]:80"), "::1:80");
+        assert_eq!(compact_remote("10.0.0.1:443"), "10.0.0.1:443");
+    }
+
+    #[test]
+    fn truncate_middle_caps_long_labels() {
+        let s = "a-very-long-custom-connection-name";
+        let t = truncate_middle(s, TAB_LABEL_MAX_CHARS);
+        assert_eq!(t.chars().count(), TAB_LABEL_MAX_CHARS);
+        assert!(t.starts_with("a-very-long-") && t.ends_with("-name"), "{t}");
+        assert_eq!(truncate_middle("short", TAB_LABEL_MAX_CHARS), "short");
+    }
 
     #[test]
     fn utc_left_edge_tick_keeps_prefix_and_skips_the_next_step() {

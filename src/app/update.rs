@@ -578,22 +578,34 @@ impl EventExplorerApp {
                         );
                     }
 
-                    let tab_info: Vec<(u64, String)> = self
+                    let tab_info: Vec<(u64, String, String, String)> = self
                         .open_sessions
                         .iter()
                         .map(|pv| {
-                            let sid = pv.summary.session_id;
-                            let label = pv
-                                .custom_name
-                                .clone()
-                                .unwrap_or_else(|| format!("Session {sid}"));
-                            (sid, label)
+                            let s = &pv.summary;
+                            let sid = s.session_id;
+                            let label = tcp_tab_label(pv.custom_name.as_deref(), &s.remote, sid);
+                            let remote = if s.remote.is_empty() {
+                                "(unknown)"
+                            } else {
+                                &s.remote
+                            };
+                            let mut hover =
+                                format!("TCP connection\nRemote: {remote}\nSession ID: {sid}");
+                            if !s.log_id.is_empty() {
+                                hover.push_str(&format!("\nLog ID: {}", s.log_id));
+                            }
+                            if let Some(name) = &pv.custom_name {
+                                hover = format!("{name}\n{hover}");
+                            }
+                            let rename = pv.custom_name.clone().unwrap_or_else(|| label.clone());
+                            (sid, label, hover, rename)
                         })
                         .collect();
 
                     let mut close_idx: Option<usize> = None;
                     let mut start_rename: Option<(u64, String)> = None;
-                    for (i, (sid, label)) in tab_info.iter().enumerate() {
+                    for (i, (sid, label, hover, rename)) in tab_info.iter().enumerate() {
                         let sid = *sid;
                         let tab = Tab::Session(sid);
                         let selected = self.active_tab == tab;
@@ -626,8 +638,9 @@ impl EventExplorerApp {
                                     }
                                 }
                             } else {
-                                let tab_resp =
-                                    ui.selectable_label(selected, RichText::new(label).size(15.0));
+                                let tab_resp = ui
+                                    .selectable_label(selected, RichText::new(label).size(15.0))
+                                    .on_hover_text(hover);
                                 if tab_resp.clicked() {
                                     self.active_tab = tab;
                                 }
@@ -635,7 +648,7 @@ impl EventExplorerApp {
                                     close_idx = Some(i);
                                 }
                                 if tab_resp.secondary_clicked() {
-                                    start_rename = Some((sid, label.clone()));
+                                    start_rename = Some((sid, rename.clone()));
                                 }
                                 if multi_session {
                                     let x_resp =
