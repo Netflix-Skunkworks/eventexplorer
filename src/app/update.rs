@@ -578,7 +578,7 @@ impl EventExplorerApp {
                         );
                     }
 
-                    let tab_info: Vec<(u64, String, String, String)> = self
+                    let tab_info: Vec<(u64, String, String, String, bool)> = self
                         .open_sessions
                         .iter()
                         .map(|pv| {
@@ -599,13 +599,15 @@ impl EventExplorerApp {
                                 hover = format!("{name}\n{hover}");
                             }
                             let rename = pv.custom_name.clone().unwrap_or_else(|| label.clone());
-                            (sid, label, hover, rename)
+                            let from_remote = pv.custom_name.is_none() && !s.remote.is_empty();
+                            (sid, label, hover, rename, from_remote)
                         })
                         .collect();
 
                     let mut close_idx: Option<usize> = None;
                     let mut start_rename: Option<(u64, String)> = None;
-                    for (i, (sid, label, hover, rename)) in tab_info.iter().enumerate() {
+                    for (i, (sid, label, hover, rename, from_remote)) in tab_info.iter().enumerate()
+                    {
                         let sid = *sid;
                         let tab = Tab::Session(sid);
                         let selected = self.active_tab == tab;
@@ -638,9 +640,29 @@ impl EventExplorerApp {
                                     }
                                 }
                             } else {
-                                let tab_resp = ui
-                                    .selectable_label(selected, RichText::new(label).size(15.0))
-                                    .on_hover_text(hover);
+                                let text: egui::WidgetText = match split_tab_port(label) {
+                                    Some((host, port)) if *from_remote => {
+                                        let font = egui::FontId::proportional(15.0);
+                                        let mut job = egui::text::LayoutJob::default();
+                                        job.append(
+                                            host,
+                                            0.0,
+                                            egui::TextFormat::simple(
+                                                font.clone(),
+                                                Color32::PLACEHOLDER,
+                                            ),
+                                        );
+                                        job.append(
+                                            port,
+                                            0.0,
+                                            egui::TextFormat::simple(font, TAB_PORT_COLOR),
+                                        );
+                                        job.into()
+                                    }
+                                    _ => RichText::new(label).size(15.0).into(),
+                                };
+                                let tab_resp =
+                                    ui.selectable_label(selected, text).on_hover_text(hover);
                                 if tab_resp.clicked() {
                                     self.active_tab = tab;
                                 }
@@ -668,14 +690,14 @@ impl EventExplorerApp {
                         self.renaming_tab = Some((sid, label));
                     }
 
-                    let ella_tabs: Vec<(u16, u64, String)> = self
+                    let ella_tabs: Vec<(u16, u64, String, String)> = self
                         .open_ella_channels
                         .iter()
-                        .map(|c| (c.provider_id, c.session_id, c.label.clone()))
+                        .map(|c| (c.provider_id, c.session_id, c.label.clone(), c.tab_hover()))
                         .collect();
                     let mut ella_close: Option<usize> = None;
                     let can_close_ella = ella_tabs.len() > 1 || multi_session || agg_available;
-                    for (i, (pid, sid, label)) in ella_tabs.iter().enumerate() {
+                    for (i, (pid, sid, label, hover)) in ella_tabs.iter().enumerate() {
                         let tab = Tab::EllaChannel {
                             provider_id: *pid,
                             session_id: *sid,
@@ -683,8 +705,9 @@ impl EventExplorerApp {
                         let selected = self.active_tab == tab;
                         let resp = ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            let tab_resp =
-                                ui.selectable_label(selected, RichText::new(label).size(15.0));
+                            let tab_resp = ui
+                                .selectable_label(selected, RichText::new(label).size(15.0))
+                                .on_hover_text(hover);
                             if tab_resp.clicked() {
                                 self.active_tab = tab;
                             }

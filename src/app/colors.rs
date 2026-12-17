@@ -430,3 +430,6 @@ pub const COLOR_MEM_FREE_TARGET: Color32 = Color32::from_rgb(0xE0, 0xE0, 0xE0);
 pub const COLOR_MEM_FREE_MIN: Color32 = Color32::from_rgb(0xFF, 0xEE, 0x58);
 pub const COLOR_MEM_FREE_SEVERE: Color32 = Color32::from_rgb(0xFF, 0x52, 0x52);
 pub const COLOR_MEM_SWAP: Color32 = Color32::from_rgb(0xAB, 0x47, 0xBC);
+
+/// Port suffix in TCP connection tab labels.
+pub const TAB_PORT_COLOR: Color32 = Color32::from_rgb(214, 172, 110);

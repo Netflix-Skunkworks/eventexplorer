@@ -1571,6 +1571,26 @@ fn note_stale_occupancy(ui: &mut egui::Ui, relay: &analysis::EllaRelayPlotData, 
 }
 
 impl EllaChannelViewState {
+    pub(crate) fn tab_hover(&self) -> String {
+        let name = if self.full_name.is_empty() {
+            &self.label
+        } else {
+            &self.full_name
+        };
+        let mut out = format!("Fanout channel\n{name}");
+        if self.show_node {
+            out.push_str(&format!("\nNode: {}", self.node));
+        }
+        out.push_str(&format!(
+            "\nIDs: {}\nPeak clients: {}\nDuration: {:.1}s\nState: {}",
+            self.ids_label,
+            format_count(self.peak_subscribers as u64),
+            self.duration_s,
+            self.state
+        ));
+        out
+    }
+
     pub(crate) fn new(
         prof: &Arc<EllaProfile>,
         provider_id: u16,

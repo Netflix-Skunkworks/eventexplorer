@@ -331,9 +331,27 @@ pub fn tcp_tab_label(custom_name: Option<&str>, remote: &str, session_id: u64) -
     truncate_middle(&full, TAB_LABEL_MAX_CHARS)
 }
 
+/// Splits a remote-derived tab label into its host and `:port` parts.
+pub fn split_tab_port(label: &str) -> Option<(&str, &str)> {
+    let i = label.rfind(':')?;
+    let port = &label[i + 1..];
+    (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then(|| label.split_at(i))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_tab_port_finds_trailing_port() {
+        assert_eq!(split_tab_port("10.0.0.1:443"), Some(("10.0.0.1", ":443")));
+        assert_eq!(
+            split_tab_port("2600:…:e5f6:789a:443"),
+            Some(("2600:…:e5f6:789a", ":443"))
+        );
+        assert_eq!(split_tab_port("12345"), None);
+        assert_eq!(split_tab_port("::1:"), None);
+    }
 
     #[test]
     fn tcp_tab_label_prefers_custom_then_remote_then_session_id() {
