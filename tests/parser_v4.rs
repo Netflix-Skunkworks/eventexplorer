@@ -1,0 +1,257 @@
+// Copyright 2026 Netflix, Inc.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Integration coverage for EventLog v4: a 24-byte header, providers and
+//! decode blobs announced in-band, counters in a final `EVT_COUNTERS`
+//! event located by the 8-byte `ELGE` tail, and `-o stream=` segments
+//! whose `SEG_END` is empty. See the `synthetic_elog_v4*` fixtures.
+
+mod support;
+
+use event_explorer::elog_parser::*;
+use support::{
+    rebuild_elsr_segments, synthetic_elog_v3, synthetic_elog_v4, synthetic_elog_v4_late_provider,
+    synthetic_elog_v4_stream,
+};
+
+fn parse(bytes: &[u8]) -> ParsedCapture {
+    parse_elog_bytes_with_progress(bytes, &LoadProgress::default()).expect("parse v4 fixture")
+}
+
+/// The decoded content a v4 file must share with the same events
+/// written as v3: per-session event counts, parsed/skipped totals, CPU
+/// samples, and per-provider counts.
+fn assert_same_events(v4: &ParsedCapture, v3: &ParsedCapture) {
+    let counts = |c: &ParsedCapture| {
+        let mut v: Vec<(u64, usize)> = c.0.iter().map(|(k, e)| (*k, e.len())).collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(counts(v4), counts(v3));
+    assert_eq!(v4.8.parsed, v3.8.parsed);
+    assert_eq!(v4.8.skipped_other_providers, v3.8.skipped_other_providers);
+    assert_eq!(v4.3.samples.len(), v3.3.samples.len());
+    assert_eq!(v4.8.capture_start, v3.8.capture_start);
+    assert_eq!(v4.8.start_utc_us, v3.8.start_utc_us);
+    assert_eq!(v4.8.capture_end, v3.8.capture_end);
+    for name in ["tcp", "hpts", "cpu", "if"] {
+        let count = |c: &ParsedCapture| {
+            c.9.iter()
+                .find(|p| p.name == name)
+                .unwrap_or_else(|| panic!("provider {name} missing"))
+                .event_count
+        };
+        assert_eq!(count(v4), count(v3), "provider {name}");
+    }
+}
+
+fn elog_event_count(c: &ParsedCapture, name: &str) -> u64 {
+    c.9.iter()
+        .find(|p| p.name == "elog")
+        .and_then(|p| p.events.iter().find(|e| e.name == name))
+        .map_or(0, |e| e.count)
+}
+
+#[test]
+fn v4_with_tail_decodes_like_v3_and_surfaces_counters() {
+    let (bytes, events) = synthetic_elog_v4(&[42, 7, 3, 1], true);
+    assert_eq!(&bytes[bytes.len() - 4..], b"ELGE");
+    let v4 = parse(&bytes);
+    let v3 = parse(&synthetic_elog_v3(&[42, 7, 3, 1]));
+
+    let fi = &v4.8;
+    assert_eq!(fi.version, 4);
+    assert_eq!(fi.event_count, events);
+    assert_eq!(fi.dropped, 42);
+    assert_eq!(fi.user_dropped_full, 7);
+    assert_eq!(fi.user_dropped_prejoin, 3);
+    assert_eq!(fi.user_dropped_late, 1);
+    assert_eq!(fi.event_count, v3.8.event_count);
+    assert_same_events(&v4, &v3);
+    assert_eq!(elog_event_count(&v4, "PROVIDER_INFO"), 4);
+    assert_eq!(elog_event_count(&v4, "COUNTERS"), 1);
+}
+
+#[test]
+fn v4_without_tail_uses_the_last_counters_event() {
+    let (mut bytes, events) = synthetic_elog_v4(&[5, 0, 0, 2], true);
+    bytes.truncate(bytes.len() - 8);
+    let v4 = parse(&bytes);
+    assert_eq!(v4.8.version, 4);
+    assert_eq!(v4.8.event_count, events);
+    assert_eq!(v4.8.dropped, 5);
+    assert_eq!(v4.8.user_dropped_late, 2);
+    assert_same_events(&v4, &parse(&synthetic_elog_v3(&[])));
+}
+
+#[test]
+fn v4_killed_writer_still_decodes_without_counters() {
+    // No COUNTERS event and no tail, then a partial event: a writer
+    // killed mid-write.
+    let (full, _) = synthetic_elog_v4(&[9, 9, 9, 9], false);
+    let counters_len = 32 + 5 * 8;
+    let mut bytes = full[..full.len() - counters_len].to_vec();
+    let v4 = parse(&bytes);
+    assert_eq!(v4.8.event_count, 0);
+    assert_eq!(v4.8.dropped, 0);
+    assert_same_events(&v4, &parse(&synthetic_elog_v3(&[])));
+
+    bytes.extend_from_slice(&[0x40, 0x00, 0x00]);
+    let cut = parse(&bytes);
+    assert_eq!(cut.8.parsed, v4.8.parsed);
+}
+
+#[test]
+fn v4_bad_tail_magic_falls_back_to_the_forward_walk() {
+    let (mut bytes, events) = synthetic_elog_v4(&[1, 2, 3, 4], true);
+    let n = bytes.len();
+    bytes[n - 1] = b'X';
+    let v4 = parse(&bytes);
+    assert_eq!(v4.8.event_count, events);
+    assert_eq!(v4.8.dropped, 1);
+}
+
+#[test]
+fn v4_header_only_file_is_valid() {
+    let (bytes, _) = synthetic_elog_v4(&[], false);
+    let v4 = parse(&bytes[..24]);
+    assert_eq!(v4.8.version, 4);
+    assert_eq!(v4.8.parsed, 0);
+}
+
+#[test]
+fn v4_late_provider_is_announced_in_band() {
+    let (bytes, late_session, late_pid) = synthetic_elog_v4_late_provider();
+    let v4 = parse(&bytes);
+    assert_eq!(v4.8.version, 4);
+    assert_eq!(v4.8.event_count, 2);
+
+    let early = v4.9.iter().find(|p| p.id == 1).expect("opening provider");
+    assert_eq!(early.name, "tcp");
+    assert_eq!(early.event_count, 1);
+    let late =
+        v4.9.iter()
+            .find(|p| p.id == late_pid)
+            .expect("late-announced provider");
+    assert_eq!(late.name, "tcp");
+    assert_eq!(late.event_count, 1);
+    assert_eq!(late.schema_name.as_deref(), Some("tcp"));
+    assert!(late.schema_divergent_events.is_empty());
+
+    let events = v4.0.get(&late_session).expect("late provider's session");
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        events[0].payload,
+        EventPayload::In { seq: 5000, .. }
+    ));
+    assert_eq!(elog_event_count(&v4, "PROVIDER_INFO"), 2);
+    assert_eq!(elog_event_count(&v4, "PROVIDER_BLOB"), 1);
+}
+
+#[test]
+fn v4_stream_segment_rebuilds_with_empty_seg_end() {
+    let (stream, final_counters) = synthetic_elog_v4_stream(true);
+    let segs = rebuild_elsr_segments(&stream);
+    assert_eq!(segs.len(), 1);
+    let seg = &segs[0];
+    assert_eq!(&seg[..4], b"ELOG");
+    assert_eq!(&seg[seg.len() - 4..], b"ELGE");
+
+    let v4 = parse(seg);
+    assert_eq!(v4.8.version, 4);
+    // Three cumulative COUNTERS events; the last one (via the tail) wins.
+    assert_eq!(elog_event_count(&v4, "COUNTERS"), 3);
+    assert_eq!(v4.8.dropped, final_counters[0]);
+    assert_eq!(v4.8.user_dropped_full, final_counters[1]);
+    assert_eq!(v4.8.user_dropped_late, final_counters[3]);
+    assert_eq!(v4.8.event_count, final_counters[4]);
+    let (file, events) = synthetic_elog_v4(&[], true);
+    assert_eq!(v4.8.event_count, events);
+    assert_same_events(&v4, &parse(&file));
+}
+
+#[test]
+fn v4_stream_segment_without_seg_end_still_decodes() {
+    let (stream, final_counters) = synthetic_elog_v4_stream(false);
+    let segs = rebuild_elsr_segments(&stream);
+    assert_eq!(segs.len(), 1);
+    let v4 = parse(&segs[0]);
+    assert_eq!(v4.8.event_count, final_counters[4]);
+    assert_same_events(&v4, &parse(&synthetic_elog_v4(&[], true).0));
+}
+
+#[test]
+fn v4_stream_segment_cut_before_close_uses_the_last_sync_counters() {
+    // The shipper lost everything after the second SEG_SYNC: no tail,
+    // so the counters are the last ones before that sync.
+    let (stream, _) = synthetic_elog_v4_stream(false);
+    let mut off = 8;
+    let mut syncs = 0;
+    while syncs < 2 {
+        let hdr = u32::from_le_bytes(stream[off..off + 4].try_into().unwrap());
+        if hdr & 0xff == 4 {
+            syncs += 1;
+        }
+        off += 4 + (hdr >> 8) as usize;
+    }
+    let segs = rebuild_elsr_segments(&stream[..off]);
+    let v4 = parse(&segs[0]);
+    assert_eq!(v4.8.dropped, 20);
+    assert_eq!(v4.8.user_dropped_full, 1);
+    assert_eq!(elog_event_count(&v4, "COUNTERS"), 2);
+    assert!(v4.8.event_count > 0);
+    assert!(v4.8.parsed < parse(&synthetic_elog_v3(&[])).8.parsed);
+}
+
+fn run_cli(name: &str, bytes: &[u8], args: &[&str]) -> String {
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, bytes).expect("write fixture");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_elog_cli"))
+        .arg(&path)
+        .args(args)
+        .output()
+        .expect("run elog_cli");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn v4_cli_prints_counters_and_sizes() {
+    let (bytes, events) = synthetic_elog_v4(&[42, 7, 3, 1], true);
+    let info = run_cli("v4_info.elog", &bytes, &["stats"]);
+    assert!(info.contains("version:         4"), "{info}");
+    assert!(
+        info.contains(&format!("events (header): {events}")),
+        "{info}"
+    );
+    assert!(info.contains("dropped:         42"), "{info}");
+
+    let v4 = run_cli("v4_sizes.elog", &bytes, &["sizes"]);
+    let v3 = run_cli("v3_sizes.elog", &synthetic_elog_v3(&[]), &["sizes"]);
+    for name in ["CPU_SAMPLE", "TCP_SAMPLE", "IF_SAMPLE"] {
+        let row = |out: &str| {
+            out.lines()
+                .find(|l| l.contains(name))
+                .map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        };
+        assert!(row(&v4).is_some(), "{name} missing from v4 sizes:\n{v4}");
+        assert_eq!(row(&v4), row(&v3), "{name}");
+    }
+    assert!(v4.contains("COUNTERS"), "{v4}");
+    assert!(v4.contains("PROVIDER_INFO"), "{v4}");
+}

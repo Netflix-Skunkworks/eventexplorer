@@ -41,6 +41,17 @@ pub const COUNTER_KERNEL_DROPPED: usize = 0;
 pub const COUNTER_USER_DROPPED_FULL: usize = 1;
 pub const COUNTER_USER_DROPPED_PREJOIN: usize = 2;
 pub const COUNTER_USER_DROPPED_LATE: usize = 3;
+/// `ELOG_COUNTER_EVENTS`: events written before the counters record.
+/// v4 only; v2/v3 carry the same number as the header's `event_count`.
+pub const COUNTER_EVENTS: usize = 4;
+/// Version 4 header: magic, version, capture_start, start_utc_us
+/// ('<4sIQQ'). Events follow directly; providers and decode blobs are
+/// announced in-band and the counters move to an `EVT_COUNTERS` event.
+pub const FILE_HDR_SIZE_V4: usize = 24;
+/// Version 4 tail ('<I4s'): the final `EVT_COUNTERS` event's length,
+/// then [`FILE_TAIL_MAGIC`]. Absent when the writer was killed.
+pub const FILE_TAIL_SIZE: usize = 8;
+pub const FILE_TAIL_MAGIC: &[u8; 4] = b"ELGE";
 // PROVIDER_FMT = '<H32s'  → 2 + 32 = 34. Version 1 only (no schema_id).
 pub const PROVIDER_SIZE: usize = 34;
 /// Version 2 provider row: `struct eventlog_provider_info` — `id:u16,
@@ -291,6 +302,10 @@ pub const EVT_SESSION_END: u32 = 0xFFFFFFFF;
 // + `size:u32` + that many raw EDB1 decode-blob bytes.
 pub const EVT_PROVIDER_INFO: u32 = 0xFFFFFFFC;
 pub const EVT_PROVIDER_BLOB: u32 = 0xFFFFFFFB;
+/// v4 counters record (elog.5 "Counters"): payload is `u64` counters
+/// indexed by `COUNTER_*`. One closes every file; stream segments also
+/// carry one before each SEG_SYNC. Cumulative, so the last one wins.
+pub const EVT_COUNTERS: u32 = 0xFFFFFFFA;
 
 /// HTTP request-tracking slot flags (`FLAG http_req_track_flags` in
 /// `tcp_eventlog_schema.src`; mirrors `TCP_TRK_TRACK_FLG_*`).

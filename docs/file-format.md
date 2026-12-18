@@ -45,6 +45,9 @@ Field layout mirrors the Python `struct` format strings in the comments of
 +----------------------------+
 ```
 
+Version 4 drops everything between the header and the events; see
+[Version 4](#version-4-in-band-providers-counters-event-and-tail).
+
 See [Version 2: `schema_id` and embedded decode blobs](#version-2-schema_id-and-embedded-decode-blobs)
 below for the wider provider row and the blob table's own layout, and
 [Version 3: header counter array](#version-3-header-counter-array) for the
@@ -65,7 +68,7 @@ the version 1/2 layout; version 3 replaces the last field — see
 | Offset | Size | Field | Description |
 |--------|------|-------|-------------|
 | 0 | 4 | `magic` | ASCII `ELOG`. Parser rejects anything else. |
-| 4 | 4 | `version` | File format version (`u32`). `1` (legacy), `2` (adds per-provider `schema_id` + an optional embedded decode-blob section), or `3` (also replaces the header's single `dropped_events` with a counter array; see below). EventExplorer reads all three. |
+| 4 | 4 | `version` | File format version (`u32`). `1` (legacy), `2` (adds per-provider `schema_id` + an optional embedded decode-blob section), `3` (also replaces the header's single `dropped_events` with a counter array; see below), or `4` (24-byte header, see [Version 4](#version-4-in-band-providers-counters-event-and-tail)). EventExplorer reads all four. |
 | 8 | 8 | `capture_start` | Capture start timestamp (`u64`, microseconds; kernel monotonic clock). All event timestamps are on the same clock. `elog(1)` writes the timestamp of the first event it drained — which is not always a live one, see [Drained ring backlog](#drained-ring-backlog). |
 | 16 | 8 | `start_utc_us` | Capture start in UTC microseconds since epoch (`u64`). A `gettimeofday()` taken when `elog(1)` wrote the header, which is what makes it the wall clock for `capture_start`. |
 | 24 | 8 | `event_count` | Total events written by the kernel (`u64`). |
@@ -150,6 +153,40 @@ than trusted for a read size, so a corrupt or hostile file can't force an
 unbounded allocation/read; a `counter_count` within that bound but still
 larger than the file actually has room for fails with a "File truncated
 in header counters" error rather than reading past EOF.
+
+## Version 4: in-band providers, counters event and tail
+
+Version 4 (`version == 4`) keeps only the first 24 bytes of the header
+(`magic`, `version`, `capture_start`, `start_utc_us`); events start at
+offset 24. There is no `event_count`, counter array, provider table or
+blob section:
+
+- Providers live at open are announced by
+  [provider announcement records](#provider-announcement-records)
+  stamped with `capture_start`, one `EVT_PROVIDER_INFO` (plus an
+  `EVT_PROVIDER_BLOB` per new schema) each. Later providers are
+  announced before their first event, as in version 3.
+- The counters move to an `EVT_COUNTERS` event (`event_id ==
+  0xFFFFFFFA`, provider 0, cpu 0, `session_id == u64::MAX`). Its payload
+  is `u64` counters indexed like the v3 array, plus index 4
+  `COUNTER_EVENTS` (events written before it; surfaced as
+  `FileInfo::event_count`). One closes every file; a stream segment also
+  writes one before each `SEG_SYNC`. Values are cumulative, so the last
+  one wins.
+- An 8-byte tail follows the final `EVT_COUNTERS`: `counters_length:u32`
+  (that event's `event_length`) and ASCII `ELGE`.
+
+`parse_elog_core` checks the tail first. When it is valid, the event
+walk stops at the tail and the counters come from the event it points
+at. A file without a valid tail (writer killed) still decodes; the
+counters are then the last `EVT_COUNTERS` the walk passed, or all zero
+if there was none. `EVT_COUNTERS` is never a captured event; it is
+listed under the synthetic `elog` provider, as are the announcements.
+
+An `elog -o stream=` (ELSR) segment rebuilds into the same file: its
+`SEG_DATA` concatenated, with the `SEG_END` payload (empty for version 4)
+written over the start. EventExplorer reads the rebuilt file; it does
+not read ELSR streams itself.
 
 ## Provider table
 

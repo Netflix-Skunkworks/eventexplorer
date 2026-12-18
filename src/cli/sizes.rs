@@ -49,20 +49,22 @@ fn le_u32(d: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([d[off], d[off + 1], d[off + 2], d[off + 3]])
 }
 
-/// One file's contribution to the size table. Returns the byte offset
-/// where event records start (i.e. the header's total size).
-fn scan_file(
+/// The v1-v3 header tail, provider table and decode-blob section.
+/// Returns the offset where events start.
+fn scan_legacy_tables(
     data: &[u8],
-    rows: &mut FxHashMap<SizeKey, SizeRow>,
-    structs: &mut FxHashMap<SizeKey, (DecodeEvent, DecodeStruct, Vec<String>)>,
+    version: u32,
+    prov_name: &mut FxHashMap<u16, String>,
+    prov_kind: &mut FxHashMap<u16, ProviderKind>,
+    prov_sid: &mut FxHashMap<u16, [u8; SCHEMA_ID_LEN]>,
+    blob_by_sid: &mut FxHashMap<[u8; SCHEMA_ID_LEN], ProviderSchema>,
 ) -> Result<usize> {
-    if data.len() < 32 || &data[0..4] != b"ELOG" {
+    if data.len() < FILE_HDR_SIZE_V3 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "not an ELOG file",
+            "truncated in file header",
         ));
     }
-    let version = le_u32(data, 4);
     let mut off = if version >= 3 {
         let counters = le_u32(data, 32) as usize;
         if counters > HEADER_COUNTER_SANE_MAX {
@@ -88,9 +90,6 @@ fn scan_file(
     } else {
         PROVIDER_SIZE
     };
-    let mut prov_name: FxHashMap<u16, String> = FxHashMap::default();
-    let mut prov_kind: FxHashMap<u16, ProviderKind> = FxHashMap::default();
-    let mut prov_sid: FxHashMap<u16, [u8; SCHEMA_ID_LEN]> = FxHashMap::default();
     for _ in 0..prov_count {
         if off + row_size > data.len() {
             break;
@@ -108,7 +107,6 @@ fn scan_file(
         }
         off += row_size;
     }
-    let mut blob_by_sid: FxHashMap<[u8; SCHEMA_ID_LEN], ProviderSchema> = FxHashMap::default();
     if version >= 2 && off + 4 <= data.len() {
         let blob_count = le_u32(data, off) as usize;
         off += 4;
@@ -134,6 +132,42 @@ fn scan_file(
             }
         }
     }
+    Ok(off)
+}
+
+/// One file's contribution to the size table. Returns the byte offset
+/// where event records start (i.e. the header's total size).
+fn scan_file(
+    data: &[u8],
+    rows: &mut FxHashMap<SizeKey, SizeRow>,
+    structs: &mut FxHashMap<SizeKey, (DecodeEvent, DecodeStruct, Vec<String>)>,
+) -> Result<usize> {
+    if data.len() < FILE_HDR_SIZE_V4 || &data[0..4] != b"ELOG" {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "not an ELOG file",
+        ));
+    }
+    let version = le_u32(data, 4);
+    let mut prov_name: FxHashMap<u16, String> = FxHashMap::default();
+    let mut prov_kind: FxHashMap<u16, ProviderKind> = FxHashMap::default();
+    let mut prov_sid: FxHashMap<u16, [u8; SCHEMA_ID_LEN]> = FxHashMap::default();
+    let mut blob_by_sid: FxHashMap<[u8; SCHEMA_ID_LEN], ProviderSchema> = FxHashMap::default();
+    // v4 has no provider table or blob section; its in-band
+    // announcements are handled by the walk below, and the cpu pre-pass
+    // learns provider kinds from them.
+    let off = if version >= 4 {
+        FILE_HDR_SIZE_V4
+    } else {
+        scan_legacy_tables(
+            data,
+            version,
+            &mut prov_name,
+            &mut prov_kind,
+            &mut prov_sid,
+            &mut blob_by_sid,
+        )?
+    };
     let header_bytes = off;
     let mut schema_by_pid: FxHashMap<u16, ProviderSchema> = FxHashMap::default();
     let resolve_schema =
@@ -159,9 +193,11 @@ fn scan_file(
     // id1-vs-id3 pre-pass (split-schema captures put SAMPLE on id 1).
     let mut cpu_id1: u64 = 0;
     let mut cpu_id3: u64 = 0;
-    let cpu_needs_scan = prov_kind
-        .iter()
-        .any(|(pid, k)| *k == ProviderKind::Cpu && !schema_by_pid.contains_key(pid));
+    let mut scan_kind = prov_kind.clone();
+    let cpu_needs_scan = version >= 4
+        || prov_kind
+            .iter()
+            .any(|(pid, k)| *k == ProviderKind::Cpu && !schema_by_pid.contains_key(pid));
     if cpu_needs_scan {
         let mut scan = header_bytes;
         while scan + EVENT_HDR_SIZE <= data.len() {
@@ -169,7 +205,17 @@ fn scan_file(
             if ev_len < EVENT_HDR_SIZE || scan + ev_len > data.len() {
                 break;
             }
-            if prov_kind.get(&le_u16(data, scan + 4)) == Some(&ProviderKind::Cpu) {
+            if le_u32(data, scan + 24) == EVT_PROVIDER_INFO
+                && ev_len == EVENT_HDR_SIZE + PROVIDER_SIZE_V2
+            {
+                let p = scan + EVENT_HDR_SIZE;
+                let end = data[p + 2..p + 34]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(32);
+                let name = String::from_utf8_lossy(&data[p + 2..p + 2 + end]);
+                scan_kind.insert(le_u16(data, p), provider_kind_for_name(&name));
+            } else if scan_kind.get(&le_u16(data, scan + 4)) == Some(&ProviderKind::Cpu) {
                 match le_u32(data, scan + 24) {
                     1 => cpu_id1 += 1,
                     3 => cpu_id3 += 1,
@@ -192,7 +238,7 @@ fn scan_file(
         // In-band provider-table / decode-blob announcements (elog.5):
         // register them so late providers still resolve to names, and
         // account their own bytes under a pseudo-provider.
-        if eid == EVT_PROVIDER_INFO || eid == EVT_PROVIDER_BLOB {
+        if eid == EVT_PROVIDER_INFO || eid == EVT_PROVIDER_BLOB || eid == EVT_COUNTERS {
             let payload = &data[walk + EVENT_HDR_SIZE..walk + ev_len];
             if eid == EVT_PROVIDER_INFO && payload.len() >= PROVIDER_SIZE_V2 {
                 let npid = le_u16(payload, 0);
@@ -229,10 +275,10 @@ fn scan_file(
             row.count += 1;
             row.bytes += ev_len as u64;
             row.payload_bytes += (ev_len - EVENT_HDR_SIZE) as u64;
-            row.name = if eid == EVT_PROVIDER_INFO {
-                "PROVIDER_INFO".into()
-            } else {
-                "PROVIDER_BLOB".into()
+            row.name = match eid {
+                EVT_PROVIDER_INFO => "PROVIDER_INFO".into(),
+                EVT_PROVIDER_BLOB => "PROVIDER_BLOB".into(),
+                _ => "COUNTERS".into(),
             };
             walk += ev_len;
             continue;

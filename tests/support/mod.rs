@@ -3121,7 +3121,35 @@ pub fn synthetic_elog_v2_in_out_drifted() -> (Vec<u8>, u64) {
 /// them for a provider discovered mid-capture. Returns the byte vector,
 /// the late provider's own IN event's session id, and its provider id.
 pub fn synthetic_elog_v3_late_provider() -> (Vec<u8>, u64, u16) {
-    const EARLY_TCP_PID: u16 = 1;
+    let (w, late_session, late_pid) = late_provider_events(false);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ELOG");
+    out.extend_from_slice(&3u32.to_le_bytes()); // version
+    out.extend_from_slice(&CAPTURE_START.to_le_bytes());
+    out.extend_from_slice(&START_UTC_US.to_le_bytes());
+    out.extend_from_slice(&w.count.to_le_bytes()); // event_count
+    out.extend_from_slice(&0u32.to_le_bytes()); // counter_count
+
+    let providers: [(u16, &str); 1] = [(LATE_FIXTURE_EARLY_TCP_PID, "tcp")];
+    out.extend_from_slice(&(providers.len() as u32).to_le_bytes());
+    for (id, name) in providers {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&cstr(name, 32));
+        out.extend_from_slice(&[0u8; 16]); // schema_id: none registered up front
+    }
+    out.extend_from_slice(&0u32.to_le_bytes()); // blob_count: nothing embedded at header time
+
+    out.extend_from_slice(&w.events);
+    (out, late_session, late_pid)
+}
+
+const LATE_FIXTURE_EARLY_TCP_PID: u16 = 1;
+
+/// Events of [`synthetic_elog_v3_late_provider`]. `open_info` prepends
+/// the early provider's v4 opening `EVT_PROVIDER_INFO`.
+fn late_provider_events(open_info: bool) -> (Writer, u64, u16) {
+    const EARLY_TCP_PID: u16 = LATE_FIXTURE_EARLY_TCP_PID;
     const LATE_TCP_PID: u16 = 99;
     let early_session: u64 = 0x1000;
     let late_session: u64 = 0x2000;
@@ -3169,6 +3197,9 @@ pub fn synthetic_elog_v3_late_provider() -> (Vec<u8>, u64, u16) {
     let late_tcp_schema_id = edb_schema_id(&late_tcp_blob);
 
     let mut w = Writer::new();
+    if open_info {
+        v4_info(&mut w, EARLY_TCP_PID, "tcp", [0u8; 16], CAPTURE_START);
+    }
     w.event(
         EARLY_TCP_PID,
         0,
@@ -3217,26 +3248,208 @@ pub fn synthetic_elog_v3_late_provider() -> (Vec<u8>, u64, u16) {
         200,
         &in_payload(5000, 6000, 32768, 1460, 0x18, 4),
     );
+    (w, late_session, LATE_TCP_PID)
+}
 
-    let mut out = Vec::new();
+// ---- version 4 -------------------------------------------------------------
+
+pub const EVT_PROVIDER_INFO: u32 = 0xFFFF_FFFC;
+pub const EVT_PROVIDER_BLOB: u32 = 0xFFFF_FFFB;
+pub const EVT_COUNTERS: u32 = 0xFFFF_FFFA;
+
+/// One `EVT_PROVIDER_INFO` announcement, as `elog(1)` writes it.
+fn v4_info(w: &mut Writer, pid: u16, name: &str, sid: [u8; 16], ts: u64) {
+    let mut v = Vec::with_capacity(50);
+    v.extend_from_slice(&pid.to_le_bytes());
+    v.extend_from_slice(&cstr(name, 32));
+    v.extend_from_slice(&sid);
+    w.event(pid, 0, ts, u64::MAX, EVT_PROVIDER_INFO, 0, &v);
+}
+
+/// Append an `EVT_COUNTERS` event to `out`; returns its `event_length`.
+fn v4_counters(out: &mut Vec<u8>, ts: u64, counters: &[u64]) -> u32 {
+    let mut w = Writer::new();
+    let payload: Vec<u8> = counters.iter().flat_map(|c| c.to_le_bytes()).collect();
+    w.event(0, 0, ts, u64::MAX, EVT_COUNTERS, 0, &payload);
+    out.extend_from_slice(&w.events);
+    w.events.len() as u32
+}
+
+fn v4_header(out: &mut Vec<u8>) {
     out.extend_from_slice(b"ELOG");
-    out.extend_from_slice(&3u32.to_le_bytes()); // version
+    out.extend_from_slice(&4u32.to_le_bytes());
     out.extend_from_slice(&CAPTURE_START.to_le_bytes());
     out.extend_from_slice(&START_UTC_US.to_le_bytes());
-    out.extend_from_slice(&w.count.to_le_bytes()); // event_count
-    out.extend_from_slice(&0u32.to_le_bytes()); // counter_count
+}
 
-    let providers: [(u16, &str); 1] = [(EARLY_TCP_PID, "tcp")];
-    out.extend_from_slice(&(providers.len() as u32).to_le_bytes());
-    for (id, name) in providers {
-        out.extend_from_slice(&id.to_le_bytes());
-        out.extend_from_slice(&cstr(name, 32));
-        out.extend_from_slice(&[0u8; 16]); // schema_id: none registered up front
+fn v4_tail(out: &mut Vec<u8>, counters_length: u32) {
+    out.extend_from_slice(&counters_length.to_le_bytes());
+    out.extend_from_slice(b"ELGE");
+}
+
+/// Newest timestamp in a run of event records.
+fn newest_ts(events: &[u8]) -> u64 {
+    let mut off = 0;
+    let mut ts = 0;
+    while off + 32 <= events.len() {
+        let len = u16::from_le_bytes([events[off], events[off + 1]]) as usize;
+        ts = ts.max(u64::from_le_bytes(
+            events[off + 8..off + 16].try_into().unwrap(),
+        ));
+        off += len;
     }
-    out.extend_from_slice(&0u32.to_le_bytes()); // blob_count: nothing embedded at header time
+    ts
+}
 
+/// The [`synthetic_elog`] events as a v4 file: 24-byte header, one
+/// opening `EVT_PROVIDER_INFO` per provider, the events, then a final
+/// `EVT_COUNTERS` of `drops` followed by the events count, and (with
+/// `tail`) the `ELGE` tail. Returns the bytes and the events count.
+pub fn synthetic_elog_v4(drops: &[u64], tail: bool) -> (Vec<u8>, u64) {
+    let body = build_events();
+    let mut w = Writer::new();
+    for (id, name) in PROVIDERS {
+        v4_info(&mut w, id, name, [0u8; 16], CAPTURE_START);
+    }
+    let mut out = Vec::new();
+    v4_header(&mut out);
     out.extend_from_slice(&w.events);
-    (out, late_session, LATE_TCP_PID)
+    out.extend_from_slice(&body.events);
+    let mut counters = drops.to_vec();
+    counters.resize(4, 0);
+    counters.push(body.count);
+    let len = v4_counters(&mut out, newest_ts(&body.events), &counters);
+    if tail {
+        v4_tail(&mut out, len);
+    }
+    (out, body.count)
+}
+
+/// [`synthetic_elog_v3_late_provider`]'s events as a v4 file with tail:
+/// the early provider is announced at open, the late one (with its
+/// decode blob) just before its first event.
+pub fn synthetic_elog_v4_late_provider() -> (Vec<u8>, u64, u16) {
+    let (w, late_session, late_pid) = late_provider_events(true);
+    let mut out = Vec::new();
+    v4_header(&mut out);
+    out.extend_from_slice(&w.events);
+    let len = v4_counters(&mut out, newest_ts(&w.events), &[0, 0, 0, 0, 2]);
+    v4_tail(&mut out, len);
+    (out, late_session, late_pid)
+}
+
+pub const ELSR_SEG_START: u8 = 1;
+pub const ELSR_SEG_DATA: u8 = 2;
+pub const ELSR_SEG_END: u8 = 3;
+pub const ELSR_SEG_SYNC: u8 = 4;
+
+fn elsr_record(out: &mut Vec<u8>, kind: u8, payload: &[u8]) {
+    out.extend_from_slice(&(((payload.len() as u32) << 8) | kind as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+}
+
+/// `SEG_DATA` records for `bytes`, cut every `chunk` bytes regardless of
+/// event boundaries.
+fn elsr_data(out: &mut Vec<u8>, bytes: &[u8], chunk: usize) {
+    for c in bytes.chunks(chunk) {
+        elsr_record(out, ELSR_SEG_DATA, c);
+    }
+}
+
+fn elsr_sync(out: &mut Vec<u8>, ts: u64) {
+    let mut p = Vec::new();
+    p.extend_from_slice(&ts.to_le_bytes());
+    p.extend_from_slice(&(START_UTC_US + ts - CAPTURE_START).to_le_bytes());
+    p.extend_from_slice(&[0u8; 16]); // drop_delta[4]
+    p.extend_from_slice(&(PROVIDERS.len() as u16).to_le_bytes());
+    for (id, name) in PROVIDERS {
+        p.extend_from_slice(&id.to_le_bytes());
+        p.extend_from_slice(&[0u8; 16]);
+        p.push(name.len() as u8);
+        p.extend_from_slice(name.as_bytes());
+    }
+    elsr_record(out, ELSR_SEG_SYNC, &p);
+}
+
+/// An `elog -o stream=` stream holding one v4 segment of the
+/// [`synthetic_elog`] events. The events are split in three; the first
+/// two parts each end with a cumulative `EVT_COUNTERS` and a `SEG_SYNC`,
+/// the last with the final `EVT_COUNTERS` and the tail. `SEG_END` is
+/// empty, as for every v4 segment; without `seg_end` the stream stops
+/// before it. Returns the stream and the final counters.
+pub fn synthetic_elog_v4_stream(seg_end: bool) -> (Vec<u8>, Vec<u64>) {
+    let body = build_events();
+    let mut cuts = Vec::new();
+    let mut off = 0;
+    while off < body.events.len() {
+        cuts.push(off);
+        off += u16::from_le_bytes([body.events[off], body.events[off + 1]]) as usize;
+    }
+    let n = cuts.len();
+    let bounds = [0, cuts[n / 3], cuts[2 * n / 3], body.events.len()];
+
+    let mut info = Writer::new();
+    for (id, name) in PROVIDERS {
+        v4_info(&mut info, id, name, [0u8; 16], CAPTURE_START);
+    }
+    let mut stream = b"ELSR\x01\x00\x00\x00".to_vec();
+    elsr_record(&mut stream, ELSR_SEG_START, &0u64.to_le_bytes());
+    let mut seg = Vec::new();
+    v4_header(&mut seg);
+    seg.extend_from_slice(&info.events);
+    let mut written = 0u64;
+    let mut final_counters = Vec::new();
+    for part in 0..3 {
+        let events = &body.events[bounds[part]..bounds[part + 1]];
+        seg.extend_from_slice(events);
+        written += cuts
+            .iter()
+            .filter(|&&c| c >= bounds[part] && c < bounds[part + 1])
+            .count() as u64;
+        let ts = newest_ts(&body.events[..bounds[part + 1]]);
+        let counters = vec![10 * (part as u64 + 1), part as u64, 0, 1, written];
+        let len = v4_counters(&mut seg, ts, &counters);
+        if part < 2 {
+            elsr_data(&mut stream, &seg, 100);
+            seg.clear();
+            elsr_sync(&mut stream, ts);
+        } else {
+            v4_tail(&mut seg, len);
+            elsr_data(&mut stream, &seg, 100);
+            final_counters = counters;
+        }
+    }
+    if seg_end {
+        elsr_record(&mut stream, ELSR_SEG_END, &[]);
+    }
+    (stream, final_counters)
+}
+
+/// Rebuild each segment's file from an ELSR stream per elog.5 "Stream
+/// Format": concatenate its `SEG_DATA`, then overwrite the start with
+/// the `SEG_END` payload (empty for v4). A segment without `SEG_END`
+/// is kept as is.
+pub fn rebuild_elsr_segments(stream: &[u8]) -> Vec<Vec<u8>> {
+    assert_eq!(&stream[..4], b"ELSR");
+    assert_eq!(stream[4], 1);
+    let mut segs: Vec<Vec<u8>> = Vec::new();
+    let mut off = 8;
+    while off + 4 <= stream.len() {
+        let hdr = u32::from_le_bytes(stream[off..off + 4].try_into().unwrap());
+        let len = (hdr >> 8) as usize;
+        let payload = &stream[off + 4..off + 4 + len];
+        match (hdr & 0xff) as u8 {
+            ELSR_SEG_START => segs.push(Vec::new()),
+            ELSR_SEG_DATA => segs.last_mut().unwrap().extend_from_slice(payload),
+            ELSR_SEG_END => {
+                let seg = segs.last_mut().unwrap();
+                seg[..payload.len()].copy_from_slice(payload);
+            }
+            _ => {}
+        }
+        off += 4 + len;
+    }
+    segs
 }
 
 /// Build the full synthetic capture as a v3 `.elog` byte vector: the same

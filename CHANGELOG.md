@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Read elog version 4 files: the 24-byte header, providers and decode
+  blobs from in-band announcements, and counters (event count and drop
+  counters) from the final `COUNTERS` event, located through the `ELGE`
+  tail. A file without a tail still loads; its counters come from the
+  last `COUNTERS` event, if any. Versions 1-3 still load.
+
 - Decode the ELLA origin's `ella` provider. ella-server now logs
   `OBJECT_TIMING`, `FRAME_SENT`, `HISTORY_PREFETCH`, `HISTORY_SEND` and
   `SEGMENT_FETCH` (and later `PACER_STATS`) there, with the `fanout_node`

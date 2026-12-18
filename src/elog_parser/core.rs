@@ -177,6 +177,42 @@ fn session_vec_cap(tcp_events: usize, tcp_sessions: usize) -> usize {
     (tcp_events / tcp_sessions.max(1)).clamp(32, 4096)
 }
 
+/// `COUNTER_*` indices EE reads; a counters array may be longer or shorter.
+const COUNTER_KNOWN: usize = COUNTER_EVENTS + 1;
+
+/// Known counters from an `EVT_COUNTERS` payload. Missing indices read 0.
+fn counters_from_payload(payload: &[u8]) -> [u64; COUNTER_KNOWN] {
+    let mut out = [0u64; COUNTER_KNOWN];
+    for (c, chunk) in out.iter_mut().zip(payload.as_chunks::<8>().0) {
+        *c = u64::from_le_bytes(*chunk);
+    }
+    out
+}
+
+/// The counters of a v4 file's final `EVT_COUNTERS` event, found through
+/// the tail, or `None` when the file has no valid tail.
+fn read_v4_tail(data: &mut impl ByteSrc) -> Option<[u64; COUNTER_KNOWN]> {
+    let len = data.len();
+    if len < FILE_HDR_SIZE_V4 + EVENT_HDR_SIZE + FILE_TAIL_SIZE {
+        return None;
+    }
+    let end = len - FILE_TAIL_SIZE;
+    if data.slice(end + 4, len) != FILE_TAIL_MAGIC {
+        return None;
+    }
+    let counters_len = data.u32(end) as usize;
+    if counters_len < EVENT_HDR_SIZE || counters_len > end - FILE_HDR_SIZE_V4 {
+        return None;
+    }
+    let start = end - counters_len;
+    if data.u16(start) as usize != counters_len || data.u32(start + 24) != EVT_COUNTERS {
+        return None;
+    }
+    Some(counters_from_payload(
+        data.slice(start + EVENT_HDR_SIZE, end),
+    ))
+}
+
 pub fn parse_elog_core(data: &[u8], progress: Option<&LoadProgress>) -> Result<ParsedCapture> {
     parse_elog_from(&mut SliceSrc(data), progress)
 }
@@ -238,11 +274,11 @@ fn parse_elog_from(
     if let Some(p) = progress {
         p.set_status("Parsing events…");
     }
-    // Common prefix through event_count (magic+version+capture_start+
-    // start_utc_us+event_count = 32 bytes) is unchanged across all
-    // versions; what follows it at offset 32 is version-dependent.
+    // Every version opens with magic+version+capture_start+start_utc_us
+    // (24 bytes). That is the whole v4 header; v1-v3 continue with
+    // event_count at 24 and version-dependent fields at 32.
     const COMMON_HDR_SIZE: usize = 32;
-    if data.len() < COMMON_HDR_SIZE {
+    if data.len() < FILE_HDR_SIZE_V4 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("File too small ({} bytes)", data.len()),
@@ -261,7 +297,25 @@ fn parse_elog_from(
     let version = data.u32(4);
     let capture_start = data.u64(8);
     let start_utc_us = data.u64(16);
-    let event_count = data.u64(24);
+    let is_v4 = version >= 4;
+    if !is_v4 && data.len() < COMMON_HDR_SIZE {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("File too small ({} bytes)", data.len()),
+        ));
+    }
+
+    // v4 counters come from the final EVT_COUNTERS event. The tail
+    // locates it from the end of the file; without a valid tail (writer
+    // killed) the event loop keeps the last one it passes instead.
+    let mut events_end = data.len();
+    let mut tail_counters: Option<[u64; COUNTER_KNOWN]> = None;
+    if is_v4 {
+        if let Some(c) = read_v4_tail(data) {
+            events_end = data.len() - FILE_TAIL_SIZE;
+            tail_counters = Some(c);
+        }
+    }
 
     // v3 replaced the fixed `dropped_events:u64` at offset 32 with
     // `counter_count:u32` followed by that many trailing packed `u64`
@@ -269,8 +323,11 @@ fn parse_elog_from(
     // instead have that single u64 there and nothing after. Reading
     // `dropped` back out of index 0 of the v3 array preserves the same
     // meaning (`ELOG_COUNTER_KERNEL_DROPPED`) as the old scalar field.
-    let (dropped, user_dropped_full, user_dropped_prejoin, user_dropped_late, mut off);
-    if version >= 3 {
+    let mut counters = [0u64; COUNTER_KNOWN];
+    let mut off;
+    if is_v4 {
+        off = FILE_HDR_SIZE_V4;
+    } else if version >= 3 {
         if data.len() < FILE_HDR_SIZE_V3 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -290,17 +347,15 @@ fn parse_elog_from(
                 "File truncated in header counters",
             ));
         }
-        let mut counter_at = |idx: usize| -> u64 {
-            if idx < counter_count {
-                data.u64(FILE_HDR_SIZE_V3 + idx * 8)
-            } else {
-                0
-            }
-        };
-        dropped = counter_at(COUNTER_KERNEL_DROPPED);
-        user_dropped_full = counter_at(COUNTER_USER_DROPPED_FULL);
-        user_dropped_prejoin = counter_at(COUNTER_USER_DROPPED_PREJOIN);
-        user_dropped_late = counter_at(COUNTER_USER_DROPPED_LATE);
+        for (idx, c) in counters
+            .iter_mut()
+            .enumerate()
+            .take(COUNTER_EVENTS)
+            .take(counter_count)
+        {
+            *c = data.u64(FILE_HDR_SIZE_V3 + idx * 8);
+        }
+        counters[COUNTER_EVENTS] = data.u64(24);
         off = FILE_HDR_SIZE_V3 + counter_count * 8;
     } else {
         if data.len() < FILE_HDR_SIZE {
@@ -309,21 +364,26 @@ fn parse_elog_from(
                 format!("File too small ({} bytes)", data.len()),
             ));
         }
-        dropped = data.u64(COMMON_HDR_SIZE);
-        user_dropped_full = 0;
-        user_dropped_prejoin = 0;
-        user_dropped_late = 0;
+        counters[COUNTER_KERNEL_DROPPED] = data.u64(COMMON_HDR_SIZE);
+        counters[COUNTER_EVENTS] = data.u64(24);
         off = FILE_HDR_SIZE;
     }
 
-    if off + 4 > data.len() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "File truncated in provider count",
-        ));
-    }
-    let prov_count = data.u32(off) as usize;
-    off += 4;
+    // v4 has no provider table: the opening EVT_PROVIDER_INFO records
+    // populate the same maps from the event loop.
+    let prov_count = if is_v4 {
+        0
+    } else {
+        if off + 4 > data.len() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "File truncated in provider count",
+            ));
+        }
+        let n = data.u32(off) as usize;
+        off += 4;
+        n
+    };
 
     let mut providers = Vec::with_capacity(prov_count);
     // A capture can register several providers that share a name — most
@@ -394,7 +454,7 @@ fn parse_elog_from(
     // the interception at the top of the main `while` loop below.
     let mut blob_by_schema_id: FxHashMap<[u8; SCHEMA_ID_LEN], ProviderSchema> =
         FxHashMap::default();
-    if is_v2 && off + 4 <= data.len() {
+    if is_v2 && !is_v4 && off + 4 <= data.len() {
         let blob_count = data.u32(off) as usize;
         off += 4;
         for _ in 0..blob_count {
@@ -468,20 +528,39 @@ fn parse_elog_from(
     let mut cpu_id3_count: u64 = 0;
     let mut tcp_event_count: usize = 0;
     let mut tcp_sessions: FxHashSet<u64> = FxHashSet::default();
+    // Kinds of in-band announced providers too, so a v4 file (every
+    // provider announced in-band) gets the same pre-pass as v1-v3.
+    let mut scan_kind: FxHashMap<u16, ProviderKind> = provider_kind
+        .iter()
+        .map(|(&pid, &(kind, _))| (pid, kind))
+        .collect();
     {
         let mut scan_off = events_start;
-        while scan_off + EVENT_HDR_SIZE <= data.len() {
+        while scan_off + EVENT_HDR_SIZE <= events_end {
             let ev_len = data.u16(scan_off) as usize;
-            if ev_len < EVENT_HDR_SIZE || scan_off + ev_len > data.len() {
+            if ev_len < EVENT_HDR_SIZE || scan_off + ev_len > events_end {
                 break;
             }
-            match provider_kind.get(&data.u16(scan_off + 4)) {
-                Some((ProviderKind::Cpu, _)) => match data.u32(scan_off + 24) {
+            if data.u32(scan_off + 24) == EVT_PROVIDER_INFO
+                && ev_len == EVENT_HDR_SIZE + PROVIDER_SIZE_V2
+            {
+                let pid = data.u16(scan_off + EVENT_HDR_SIZE);
+                let name = read_cstr(
+                    data.slice(scan_off + EVENT_HDR_SIZE, scan_off + ev_len),
+                    2,
+                    32,
+                );
+                scan_kind.insert(pid, provider_kind_for_name(&name));
+                scan_off += ev_len;
+                continue;
+            }
+            match scan_kind.get(&data.u16(scan_off + 4)) {
+                Some(ProviderKind::Cpu) => match data.u32(scan_off + 24) {
                     1 => cpu_id1_count += 1,
                     3 => cpu_id3_count += 1,
                     _ => {}
                 },
-                Some((ProviderKind::Tcp, _)) => {
+                Some(ProviderKind::Tcp) => {
                     tcp_event_count += 1;
                     tcp_sessions.insert(data.u64(scan_off + 16));
                 }
@@ -492,12 +571,13 @@ fn parse_elog_from(
     }
     let tcp_session_count = tcp_sessions.len();
     drop(tcp_sessions);
-    let split_schema = provider_kind
+    let split_schema = scan_kind
         .values()
-        .any(|(k, _)| matches!(k, ProviderKind::Symbols | ProviderKind::Process))
+        .any(|k| matches!(k, ProviderKind::Symbols | ProviderKind::Process))
         || cpu_id1_count > cpu_id3_count;
 
-    let events_span = data.len().saturating_sub(events_start).max(1);
+    drop(scan_kind);
+    let events_span = events_end.saturating_sub(events_start).max(1);
 
     // Average TCP events per connection, from the header pre-pass. Each
     // session Vec is reserved to that size. Wasm linear memory commits
@@ -569,19 +649,30 @@ fn parse_elog_from(
     let mut total_events: usize = 0;
     let mut machine_info: Option<MachineInfo> = None;
 
-    while off + EVENT_HDR_SIZE <= data.len() {
+    let mut last_counters: Option<[u64; COUNTER_KNOWN]> = None;
+    while off + EVENT_HDR_SIZE <= events_end {
         let event_length = data.u16(off) as usize;
-        if event_length < EVENT_HDR_SIZE || off + event_length > data.len() {
+        if event_length < EVENT_HDR_SIZE || off + event_length > events_end {
             break;
         }
         data.release_before(off);
         let raw = data.event(off, event_length);
         let event_id = read_u32(raw, 24);
 
+        // elog(1)'s counters record, never a captured event. Values are
+        // cumulative, so the last one in the file is the final count.
+        if event_id == EVT_COUNTERS {
+            elog_events.bump(event_id, event_length as u32, read_u64(raw, 8));
+            last_counters = Some(counters_from_payload(&raw[EVENT_HDR_SIZE..]));
+            off += event_length;
+            continue;
+        }
+
         // In-band provider-table / decode-blob announcements: elog(1)
-        // writes these for a provider that registered after the file's
-        // header (and its provider table / decode-blob section) was
-        // already committed, right before that provider's first event —
+        // writes these for every provider of a v4 file, and in v2/v3 for
+        // a provider that registered after the file's header (and its
+        // provider table / decode-blob section) was already committed,
+        // right before that provider's first event —
         // see elog.5's "Provider Announcement Records". Apply them to the
         // same maps the header-time provider table / blob table populate
         // above, then move past without counting either as a parsed or
@@ -2127,6 +2218,12 @@ fn parse_elog_from(
     let (effective_start, backlog_events) =
         effective_capture_start(capture_start, &ts_probe, total_events);
 
+    if is_v4 {
+        if let Some(c) = tail_counters.or(last_counters) {
+            counters = c;
+        }
+    }
+
     let file_info = FileInfo {
         version,
         capture_start: effective_start,
@@ -2134,11 +2231,11 @@ fn parse_elog_from(
         backlog_events,
         start_utc_us,
         capture_end: last_event_ts,
-        event_count,
-        dropped,
-        user_dropped_full,
-        user_dropped_prejoin,
-        user_dropped_late,
+        event_count: counters[COUNTER_EVENTS],
+        dropped: counters[COUNTER_KERNEL_DROPPED],
+        user_dropped_full: counters[COUNTER_USER_DROPPED_FULL],
+        user_dropped_prejoin: counters[COUNTER_USER_DROPPED_PREJOIN],
+        user_dropped_late: counters[COUNTER_USER_DROPPED_LATE],
         parsed: total_parsed,
         skipped_other_providers: total_skipped,
         sources: Vec::new(),
@@ -2519,6 +2616,8 @@ fn attach_event_stats(
                 Some("PROVIDER_INFO")
             } else if id == EVT_PROVIDER_BLOB {
                 Some("PROVIDER_BLOB")
+            } else if id == EVT_COUNTERS {
+                Some("COUNTERS")
             } else {
                 None
             }
