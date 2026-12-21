@@ -144,7 +144,34 @@ pub fn parse_payload(
             blk4_start: r.u32("blk4_start", 60),
             blk4_end: r.u32("blk4_end", 64),
         },
-        EVT_ACK | EVT_SACK if size >= 20 => EventPayload::Ack {
+        EVT_SACK_V2 if r.typed() => {
+            let edges: Vec<u32> = r
+                .varlen_bytes("blocks", 0, 0)
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c))
+                .collect();
+            let edge = |i: usize| edges.get(i).copied().unwrap_or(0);
+            EventPayload::Ack {
+                acked: r.u32("acked", 0),
+                snd_una: r.u32("snd_una", 4),
+                inflight: r.u32("inflight", 8),
+                sacked: r.u32("sacked", 12),
+                nsegs: r.u32("nsegs", 16),
+                rcv_time_us: r.u64("rcv_time_us", 24),
+                num_blocks: (edges.len() / 2) as u8,
+                blk1_start: edge(0),
+                blk1_end: edge(1),
+                blk2_start: edge(2),
+                blk2_end: edge(3),
+                blk3_start: edge(4),
+                blk3_end: edge(5),
+                blk4_start: edge(6),
+                blk4_end: edge(7),
+            }
+        }
+        EVT_ACK | EVT_SACK | EVT_SACK_V2 if size >= 20 => EventPayload::Ack {
             acked: r.u32("acked", 0),
             snd_una: r.u32("snd_una", 4),
             inflight: r.u32("inflight", 8),
@@ -377,6 +404,62 @@ pub fn parse_payload(
 mod tests {
     use super::*;
     use crate::elog_parser::schema::test_support::{build_blob, FieldSpec};
+
+    #[test]
+    fn sack_v2_decodes_varlen_blocks_as_ack() {
+        let schema = ProviderSchema::parse(&build_blob(
+            "tcp",
+            "SACK_V2",
+            vec![
+                FieldSpec::scalar("acked", DECODE_TYPE_U32, 0),
+                FieldSpec::scalar("snd_una", DECODE_TYPE_U32, 4),
+                FieldSpec::scalar("inflight", DECODE_TYPE_U32, 8),
+                FieldSpec::scalar("sacked", DECODE_TYPE_U32, 12),
+                FieldSpec::scalar("nsegs", DECODE_TYPE_U32, 16),
+                FieldSpec::scalar("rcv_time_us", DECODE_TYPE_U64, 24),
+                FieldSpec::scalar("nseq", DECODE_TYPE_U8, 32),
+                FieldSpec::varlen("blocks", DECODE_TYPE_U32, 36, 7, 8),
+            ],
+            EVT_SACK_V2,
+            "SACK_V2",
+            "",
+        ))
+        .unwrap();
+        let mut p = vec![0u8; 36];
+        p[0..4].copy_from_slice(&1460u32.to_le_bytes());
+        p[4..8].copy_from_slice(&1000u32.to_le_bytes());
+        p[12..16].copy_from_slice(&2920u32.to_le_bytes());
+        p[16..20].copy_from_slice(&2u32.to_le_bytes());
+        p[24..32].copy_from_slice(&77u64.to_le_bytes());
+        p[32] = 4;
+        for v in [5000u32, 6460, 8000, 9460] {
+            p.extend_from_slice(&v.to_le_bytes());
+        }
+        match parse_payload(EVT_SACK_V2, &p, 0, p.len(), Some(&schema)) {
+            EventPayload::Ack {
+                acked,
+                snd_una,
+                sacked,
+                nsegs,
+                rcv_time_us,
+                num_blocks,
+                blk1_start,
+                blk1_end,
+                blk2_start,
+                blk2_end,
+                blk3_start,
+                ..
+            } => {
+                assert_eq!((acked, snd_una, sacked, nsegs), (1460, 1000, 2920, 2));
+                assert_eq!(rcv_time_us, 77);
+                assert_eq!(num_blocks, 2);
+                assert_eq!((blk1_start, blk1_end), (5000, 6460));
+                assert_eq!((blk2_start, blk2_end), (8000, 9460));
+                assert_eq!(blk3_start, 0);
+            }
+            other => panic!("expected Ack, got {other:?}"),
+        }
+    }
 
     #[test]
     fn schema_packed_in_matches_hardcoded_natural() {

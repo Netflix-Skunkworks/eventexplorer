@@ -3411,7 +3411,8 @@ pub enum EventPayload {
         th_sum: u16,
         th_urp: u16,
     },
-    /// `EVT_ACK` (id 102) and `EVT_SACK` (id 103) share this variant —
+    /// `EVT_ACK` (id 102), `EVT_SACK` (id 103) and `EVT_SACK_V2` (id 108,
+    /// varlen `blocks`) share this variant —
     /// `STRUCT SACK` starts with the same 5 fields at the same offsets as
     /// `STRUCT ACK`, then adds the block fields below (always zero for a
     /// plain id-102 `ACK`, which carries no block data). `rcv_time_us`

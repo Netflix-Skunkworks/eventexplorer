@@ -250,6 +250,7 @@ pub fn tcp_has_hardcoded_decoder(event_id: u32) -> bool {
             | EVT_OUT
             | EVT_ACK
             | EVT_SACK
+            | EVT_SACK_V2
             | EVT_USER_SEND
             | EVT_SENDFILE
             | EVT_CWND

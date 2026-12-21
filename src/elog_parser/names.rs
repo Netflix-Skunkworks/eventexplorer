@@ -219,6 +219,7 @@ pub fn event_name(id: u32) -> &'static str {
         EVT_OUT => "OUT",
         EVT_ACK => "ACK",
         EVT_SACK => "SACK",
+        EVT_SACK_V2 => "SACK_V2",
         EVT_USER_SEND => "USER_SEND",
         EVT_SENDFILE => "SENDFILE",
         EVT_CWND => "CWND",

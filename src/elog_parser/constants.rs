@@ -118,6 +118,9 @@ pub const EVT_ACK: u32 = 102;
 pub const EVT_SACK: u32 = 103;
 pub const EVT_USER_SEND: u32 = 104;
 pub const EVT_SENDFILE: u32 = 105;
+/// SACK_V2 (id 108): SACK's scalars plus `blocks`, a varlen `uint32_t`
+/// array of `nseq` block edges (start/end pairs, at most 8).
+pub const EVT_SACK_V2: u32 = 108;
 // Congestion control / Window (200-299)
 pub const EVT_CWND: u32 = 200;
 pub const EVT_CC_PARAMS: u32 = 201;
