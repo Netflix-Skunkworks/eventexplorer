@@ -95,6 +95,8 @@ pub struct CpuBusyStripView {
     /// CPU capacity (`cpus_busy / ncpu * 100`) instead of a raw
     /// CPUs-busy count. Off for the flame / per-session strips.
     pub(crate) as_percent: bool,
+    /// Fixed y-axis top from the gear menu; `None` fits the data.
+    pub(crate) y_max: Option<f64>,
     /// X-axis title. `Some` (default) shows a built-in "Time (seconds)"
     /// caption; `None` (Aggregate tab) drops the title and uses the
     /// shared [`agg_x_time_axis`] tick style so the strip matches the
@@ -247,6 +249,7 @@ impl CpuBusyStripView {
             plot_height: 110.0,
             y_label: "CPUs busy".to_string(),
             as_percent: false,
+            y_max: None,
             x_axis_title: Some("Time (seconds)".to_string()),
             scale_by_freq: false,
             y_axis_label_size: 12.0,
@@ -546,6 +549,8 @@ pub struct CpuUsagePanel {
     pub(crate) scale_by_freq: bool,
     pub(crate) show_legends: bool,
     pub(crate) fill_remaining: bool,
+    /// Fixed y-axis top shared by every mode; `None` fits the data.
+    pub(crate) y_max: Option<f64>,
 }
 
 impl CpuUsagePanel {
@@ -626,7 +631,15 @@ impl CpuUsagePanel {
             scale_by_freq: false,
             show_legends: true,
             fill_remaining: false,
+            y_max: None,
         }
+    }
+
+    pub(crate) fn set_y_max(&mut self, y_max: Option<f64>) {
+        self.y_max = y_max;
+        self.cpu_strip.y_max = y_max;
+        self.process_strip.y_max = y_max;
+        self.kernel_user_strip.y_max = y_max;
     }
 
     pub(crate) fn set_plot_height(&mut self, h: f32) {
@@ -849,6 +862,25 @@ impl CpuUsagePanel {
                         "This capture has no per-sample CPU frequency data.",
                     );
                 }
+
+                ui.horizontal(|ui| {
+                    let mut fixed = self.y_max.is_some();
+                    let mut top = self.y_max.unwrap_or(100.0);
+                    ui.checkbox(&mut fixed, RichText::new("Fixed Y max").size(12.0))
+                        .on_hover_text(
+                            "Pin the top of the y-axis (in % busy) so plots \
+                             from different captures share one scale. Off \
+                             fits the axis to the data.",
+                        );
+                    ui.add_enabled(
+                        fixed,
+                        egui::DragValue::new(&mut top)
+                            .clamp_range(1.0..=1000.0)
+                            .speed(1.0)
+                            .suffix("%"),
+                    );
+                    self.set_y_max(fixed.then_some(top));
+                });
 
                 ui.checkbox(
                     zoom_to_window,
@@ -1153,7 +1185,9 @@ impl CpuBusyStripView {
         // Snap y_max up to a "nice" round number ({1, 2, 5} × 10ⁿ) so
         // the tick spacer below has a clean endpoint. Percentage plots
         // never go above 100.
-        let y_max_nice = if self.as_percent {
+        let y_max_nice = if let Some(m) = self.y_max {
+            m
+        } else if self.as_percent {
             percent_y_axis_top(peak_cpus_busy)
         } else {
             nice_ceiling(peak_cpus_busy.max(1.0))
@@ -1494,6 +1528,8 @@ pub struct TopProcessesStripView {
     /// aggregate CPU strip on the System tab. Off for the flame / per-
     /// session strips.
     pub(crate) as_percent: bool,
+    /// Fixed y-axis top from the gear menu; `None` fits the data.
+    pub(crate) y_max: Option<f64>,
     /// CPU count for the `as_percent` scale (`100 / ncpus`). Set from the
     /// matching [`CpuBusyStripView`]'s bins; `0` disables percentage mode.
     pub(crate) ncpus: usize,
@@ -1550,6 +1586,7 @@ impl TopProcessesStripView {
             plot_height: 110.0,
             x_axis_title: Some("Time (seconds)".to_string()),
             as_percent: false,
+            y_max: None,
             ncpus: 0,
             y_label: "By process".to_string(),
             scale_by_freq: false,
@@ -1871,7 +1908,9 @@ impl TopProcessesStripView {
                 peak_stack = sum;
             }
         }
-        let y_max_nice = if self.as_percent {
+        let y_max_nice = if let Some(m) = self.y_max {
+            m
+        } else if self.as_percent {
             percent_y_axis_top(peak_stack)
         } else {
             nice_ceiling(peak_stack.max(1.0))
