@@ -38,6 +38,8 @@ mod httpreqs;
 pub use httpreqs::*;
 mod ella;
 pub use ella::*;
+mod syscounts;
+pub use syscounts::*;
 mod nginx;
 pub use nginx::*;
 mod mem;
@@ -103,6 +105,9 @@ fn print_usage() {
     eprintln!("  tcpsamples           Dump per-stack TCP aggregate samples (state/rps/goodput)");
     eprintln!("  ella                 List ELLA channel sessions (`fanout_node`)");
     eprintln!("  ellastats            Dump CHANNEL_COUNT / CHANNEL_COUNT_TOTAL samples");
+    eprintln!("  syscounts [--bin-s N] System-tab Responses Per Second and Network Peers");
+    eprintln!("                       series (TCP RPS, Fanout deliveries, TCP established,");
+    eprintln!("                       Fanout subscribers) as TSV, default 60 s bins");
     eprintln!("  ellaevents [session] Dump ELLA channel-layer events (all, or one session)");
     eprintln!(
         "  ellarings [channel]  Dump ELLA in-process ring lifecycle (all, or one channel id)"
@@ -700,6 +705,22 @@ pub fn run() {
         "tcpsamples" => cmd_tcp_samples(&tcp_samples, file_info.capture_start),
         "ella" => cmd_ella(&ella_profile, file_info.capture_start),
         "ellastats" => cmd_ella_stats(&ella_profile, file_info.capture_start),
+        "syscounts" => {
+            let bin_s: f64 = args
+                .iter()
+                .position(|a| a == "--bin-s")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|s| s.parse().ok())
+                .filter(|&b: &f64| b > 0.0)
+                .unwrap_or(60.0);
+            cmd_syscounts(
+                &ella_profile,
+                &tcp_samples,
+                file_info.capture_start,
+                file_info.start_utc_us,
+                bin_s,
+            );
+        }
         "ellaevents" => {
             let filter = args.get(3).and_then(|s| parse_session_id(s));
             cmd_ella_events(&ella_profile, file_info.capture_start, filter);
@@ -820,6 +841,12 @@ fn keep_for(command: &str) -> Keep {
             ..none
         },
         "ella" | "ellastats" => Keep { ella: true, ..none },
+        "syscounts" => Keep {
+            ella: true,
+            ella_events: true,
+            tcp_samples: true,
+            ..none
+        },
         "ellaevents" | "ellarings" => Keep {
             ella: true,
             ella_events: true,
