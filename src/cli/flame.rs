@@ -56,6 +56,7 @@ pub fn cmd_flame(profile: &CpuProfile, capture_start_us: u64, args: &[String]) {
     // `build_flame_tree` docstring for why.
     let mut split_user_by_pid = false;
     let mut group_by_process = false;
+    let mut freq_scale = false;
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -68,6 +69,7 @@ pub fn cmd_flame(profile: &CpuProfile, capture_start_us: u64, args: &[String]) {
             "--by-pc" => by_symbol_explicit = Some(false),
             "--split-user-by-pid" => split_user_by_pid = true,
             "--group-by-process" => group_by_process = true,
+            "--freq-scale" => freq_scale = true,
             "--cpu" => {
                 i += 1;
                 if let Some(v) = args.get(i) {
@@ -114,6 +116,20 @@ pub fn cmd_flame(profile: &CpuProfile, capture_start_us: u64, args: &[String]) {
             }
         }
         i += 1;
+    }
+
+    // Same reference clock as `percore --freq-scale` and the GUI:
+    // CPU_INFO's rated MHz, else the capture's sustained peak.
+    if freq_scale {
+        let rated = profile.kernel.as_ref().and_then(|k| k.rated_freq_mhz());
+        filter.freq_ref_mhz =
+            compute_cpu_usage_bins(&profile.samples, 1, &profile.rate_timeline(), rated)
+                .reference_freq_mhz;
+        eprintln!(
+            "# frequency-scaled: counts are full-speed samples x {} (ref {:?} MHz)",
+            filter.count_unit(),
+            filter.freq_ref_mhz
+        );
     }
 
     // Resolve the by-symbol flag: explicit user choice wins; otherwise

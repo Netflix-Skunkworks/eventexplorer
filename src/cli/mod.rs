@@ -220,6 +220,10 @@ fn print_usage() {
     eprintln!("                         --cpu N[,M,...]     restrict to listed cpu ids");
     eprintln!("                         --pid N[,M,...]     restrict to listed pids");
     eprintln!("                         --comm S[,T,...]    restrict to comm/tdname prefixes");
+    eprintln!("                         --freq-scale        weight each sample by its CPU clock");
+    eprintln!(
+        "                                             (same reference as percore --freq-scale)"
+    );
     eprintln!("                         --start-s S         restrict to trace-relative seconds");
     eprintln!(
         "                         --end-s S           >= S / <= S (matches the GUI's time axis)"
