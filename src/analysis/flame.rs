@@ -436,10 +436,10 @@ pub fn add_idle_base(tree: &mut FlameNode, profile: &CpuProfile, filter: &FlameF
 /// pid scoping.
 const USER_KERNEL_BOUNDARY: u64 = 0x0000_8000_0000_0000;
 
-/// Lowest address treated as a real user PC. The first page is
-/// unmapped on amd64; a stack walk that runs off a kernel thread
-/// often leaves a value there.
-const USER_PC_FLOOR: u64 = 0x1000;
+/// Lowest address treated as a real user PC. amd64 binaries load well
+/// above 64 KiB; a stack walk that runs off a kernel thread often
+/// leaves a small value (e.g. `0x33d3`) as the outermost frame.
+const USER_PC_FLOOR: u64 = 0x10000;
 
 /// Whether a program counter lies in the kernel half of the virtual
 /// address space. The flame renderer uses the same classification as
@@ -2033,6 +2033,16 @@ mod tests {
         let kernel = tree.children.iter().find(|c| c.addr == kernel_pc).unwrap();
         assert!(kernel.group_label.is_none());
         assert_eq!(kernel.total_count, 1);
+    }
+
+    #[test]
+    fn junk_outer_frame_keeps_an_ithread_in_kernel() {
+        let kernel_pc = 0xffff_8000_0010_0000u64;
+        let p = profile(
+            vec![sample(12, 2, 0, vec![kernel_pc, 0x33d3])],
+            vec![thread(2, 12, "intr")],
+        );
+        assert!(collect_user_pids(&p).is_empty());
     }
 
     #[test]

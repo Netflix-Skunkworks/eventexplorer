@@ -1451,7 +1451,7 @@ mod tests {
         // 4k pids and 20k samples share one sample-stream scan.
         let n_pid = 4_000u32;
         let n_samp = 20_000usize;
-        let frames: Vec<u64> = (0..8).map(|i| 0x1000 + i * 0x10).collect();
+        let frames: Vec<u64> = (0..8).map(|i| 0x40_0000 + i * 0x10).collect();
         let samples: Vec<crate::elog_parser::CpuStackSample> = (0..n_samp)
             .map(|i| {
                 let pid = 1_000 + (i as u32 % n_pid);
