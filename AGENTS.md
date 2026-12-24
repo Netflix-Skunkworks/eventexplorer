@@ -10,7 +10,7 @@ EventExplorer is a Rust desktop + CLI tool for analyzing FreeBSD EventLog
 (`.elog`) files. Any kernel subsystem that registers as an EventLog
 provider is in scope; today the `tcp` provider has deep decoding and GUI
 views, the `hpts` provider contributes NIC TX-rate samples, and the
-`fanout_node` user-space provider (older captures: `ella_relay`)
+`fanout_node` user-space provider (newer captures: `fanout`; older: `ella_relay`)
 contributes per-channel and sampled-count views. The parser and UI are
 designed to be extended to new providers as the kernel adopts them.
 

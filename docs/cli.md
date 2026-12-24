@@ -130,7 +130,7 @@ don't count.
 | [`ifevents`](#ifevents) | Interface lifecycle events. |
 | [`mem`](#mem) | `mem` provider context and system page-state samples. |
 | [`tcpsamples`](#tcpsamples) | Periodic per-stack TCP samples, including send-size and LRO-flush histograms. |
-| [`ella`](#ella) | Fanout channel sessions (`fanout_node`; older captures `ella_relay`). |
+| [`ella`](#ella) | Fanout channel sessions (`fanout_node`; newer captures `fanout`, older `ella_relay`). |
 | [`ellastats`](#ellastats) | Fanout occupancy samples. |
 | [`ellaevents`](#ellaevents-session) | Fanout channel lifecycle events. |
 | [`ellarings`](#ellarings-channel) | Fanout in-process ring lifecycle. |

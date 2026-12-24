@@ -20,10 +20,10 @@ use event_explorer::analysis::{
 };
 use event_explorer::elog_parser::*;
 use support::{
-    synthetic_elog_ella, synthetic_elog_ella_origin, synthetic_elog_fanout_backlog,
-    synthetic_elog_fanout_node, synthetic_elog_fanout_node_info, synthetic_elog_fanout_stats_only,
-    synthetic_elog_fanout_totals, write_temp_elog, BACKLOG_GAP_US, CAPTURE_START, ELLA_ORIGIN_PID,
-    ELLA_RELAY_PID, ELLA_RELAY_SESSION,
+    synthetic_elog_ella, synthetic_elog_ella_origin, synthetic_elog_ella_origin_blobs,
+    synthetic_elog_fanout_backlog, synthetic_elog_fanout_named, synthetic_elog_fanout_node_info,
+    synthetic_elog_fanout_stats_only, synthetic_elog_fanout_totals, write_temp_elog,
+    BACKLOG_GAP_US, CAPTURE_START, ELLA_ORIGIN_PID, ELLA_RELAY_PID, ELLA_RELAY_SESSION,
 };
 
 #[test]
@@ -143,18 +143,25 @@ fn node_info_declares_the_role_over_the_attach_set() {
     }
 }
 
+/// `fanout` is `fanout_node` renamed; both decode the same.
 #[test]
 fn fanout_node_provider_and_five_u32_count() {
-    let bytes = synthetic_elog_fanout_node();
+    for name in ["fanout_node", "fanout"] {
+        check_fanout_provider(name);
+    }
+}
+
+fn check_fanout_provider(name: &str) {
+    let bytes = synthetic_elog_fanout_named(name);
     let progress = LoadProgress::default();
     let (_sessions, _nic, _pace, _cpu, _if, _tcp, ella, _nginx, _file_info, providers, _schema) =
-        parse_elog_bytes_with_progress(&bytes, &progress).expect("parse fanout_node fixture");
+        parse_elog_bytes_with_progress(&bytes, &progress).expect("parse fanout fixture");
 
     assert!(
         providers
             .iter()
-            .any(|p| p.name == "fanout_node" && p.id == ELLA_RELAY_PID),
-        "fanout_node provider missing"
+            .any(|p| p.name == name && p.id == ELLA_RELAY_PID),
+        "{name} provider missing"
     );
     assert_eq!(ella.counts.len(), 1);
     assert_eq!(ella.counts[0].channels, 2);
@@ -241,7 +248,7 @@ fn drained_backlog_does_not_backdate_the_capture_origin() {
 
 #[test]
 fn a_capture_without_backlog_keeps_its_header_origin() {
-    let bytes = synthetic_elog_fanout_node();
+    let bytes = synthetic_elog_fanout_named("fanout_node");
     let progress = LoadProgress::default();
     let (_sessions, _nic, _pace, _cpu, _if, _tcp, _ella, _nginx, file_info, _providers, _schema) =
         parse_elog_bytes_with_progress(&bytes, &progress).expect("parse fanout fixture");
@@ -314,8 +321,14 @@ fn moved_events(prof: &EllaProfile) -> Vec<String> {
 
 #[test]
 fn ella_origin_provider_joins_fanout_node_channel() {
-    let (old, _) = parse_ella(&synthetic_elog_ella_origin(false));
-    let (new, providers) = parse_ella(&synthetic_elog_ella_origin(true));
+    for fanout in ["fanout_node", "fanout"] {
+        check_ella_origin_join(fanout);
+    }
+}
+
+fn check_ella_origin_join(fanout: &str) {
+    let (old, _) = parse_ella(&synthetic_elog_ella_origin("fanout_node", false));
+    let (new, providers) = parse_ella(&synthetic_elog_ella_origin(fanout, true));
     assert!(providers
         .iter()
         .any(|p| p.name == "ella" && p.id == ELLA_ORIGIN_PID));
@@ -339,25 +352,79 @@ fn ella_origin_provider_joins_fanout_node_channel() {
 fn ella_origin_cli_views_match_unsplit_capture() {
     let old = write_temp_elog(
         "ella_origin_unsplit.elog",
-        &synthetic_elog_ella_origin(false),
+        &synthetic_elog_ella_origin("fanout_node", false),
     );
-    let new = write_temp_elog("ella_origin_split.elog", &synthetic_elog_ella_origin(true));
+    let news: Vec<_> = [("fanout", false), ("fanout_node", true), ("fanout", true)]
+        .into_iter()
+        .map(|(fanout, split)| {
+            let name = format!("ella_origin_{fanout}_{split}.elog");
+            write_temp_elog(&name, &synthetic_elog_ella_origin(fanout, split))
+        })
+        .collect();
     for cmd in ["ella", "ellastats", "ellaevents", "ellarings"] {
-        let run = |path: &std::path::Path| {
-            let out = std::process::Command::new(env!("CARGO_BIN_EXE_elog_cli"))
-                .arg(path)
-                .arg(cmd)
-                .output()
-                .expect("run elog_cli");
-            assert!(out.status.success(), "elog_cli {cmd} failed");
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            match text.find("\n\n") {
-                Some(i) if text.starts_with("=== File Info ===") => text[i + 2..].to_string(),
-                _ => text,
-            }
-        };
-        let before = run(&old);
+        let before = cli_view(&old, cmd);
         assert!(!before.trim().is_empty(), "elog_cli {cmd} printed nothing");
-        assert_eq!(run(&new), before, "elog_cli {cmd} differs after the split");
+        for new in &news {
+            assert_eq!(
+                cli_view(new, cmd),
+                before,
+                "elog_cli {cmd} differs for {new:?}"
+            );
+        }
+    }
+}
+
+/// `elog_cli <path> <cmd>` output without the File Info block.
+fn cli_view(path: &std::path::Path, cmd: &str) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_elog_cli"))
+        .arg(path)
+        .arg(cmd)
+        .output()
+        .expect("run elog_cli");
+    assert!(out.status.success(), "elog_cli {cmd} failed");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    match text.find("\n\n") {
+        Some(i) if text.starts_with("=== File Info ===") => text[i + 2..].to_string(),
+        _ => text,
+    }
+}
+
+/// Captures carrying ELLA's real decode blobs: `fanout_node` before
+/// corp/ella #699, `fanout` and `ella` after. The hardcoded decoders
+/// validate against all three and the views match.
+#[test]
+fn ella_origin_blob_captures_match() {
+    let (old, old_providers) = parse_ella(&synthetic_elog_ella_origin_blobs(false));
+    let (new, new_providers) = parse_ella(&synthetic_elog_ella_origin_blobs(true));
+    let mut names = Vec::new();
+    for p in old_providers.iter().chain(&new_providers) {
+        assert_eq!(p.schema_name.as_deref(), Some(p.name.as_str()));
+        assert!(
+            p.schema_divergent_events.is_empty(),
+            "{}: {:?}",
+            p.name,
+            p.schema_divergent_events
+        );
+        names.push(p.name.as_str());
+    }
+    assert_eq!(names, ["fanout_node", "fanout", "ella"]);
+
+    assert_eq!(moved_events(&old).len(), 6);
+    assert_eq!(moved_events(&new), moved_events(&old));
+    let mut keys: Vec<_> = new.channels.keys().copied().collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec![(ELLA_RELAY_PID, ELLA_RELAY_SESSION)]);
+    assert_eq!(new.frame_totals.len(), old.frame_totals.len());
+
+    let old = write_temp_elog(
+        "ella_origin_blob_unsplit.elog",
+        &synthetic_elog_ella_origin_blobs(false),
+    );
+    let new = write_temp_elog(
+        "ella_origin_blob_split.elog",
+        &synthetic_elog_ella_origin_blobs(true),
+    );
+    for cmd in ["ella", "ellastats", "ellaevents", "ellarings"] {
+        assert_eq!(cli_view(&new, cmd), cli_view(&old, cmd), "elog_cli {cmd}");
     }
 }

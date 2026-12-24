@@ -64,7 +64,7 @@ pub(crate) fn provider_kind_for_name(name: &str) -> ProviderKind {
         "if" => ProviderKind::If,
         "symbols" => ProviderKind::Symbols,
         "process" => ProviderKind::Process,
-        "ella_relay" | "fanout_node" => ProviderKind::EllaRelay,
+        "ella_relay" | "fanout_node" | "fanout" => ProviderKind::EllaRelay,
         "ella" => ProviderKind::Ella,
         "nginx" => ProviderKind::Nginx,
         "machine" => ProviderKind::Machine,

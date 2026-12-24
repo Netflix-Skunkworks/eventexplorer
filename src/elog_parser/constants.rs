@@ -669,8 +669,8 @@ pub const DECODE_MAX_FIELD_WIDTH: u32 = 256;
 pub const DECODE_MAX_FORMAT_FIELDS: usize = 256;
 
 // ---------------------------------------------------------------------------
-// ELLA `fanout_node` channel-layer events. Older
-// captures register the same catalog as `ella_relay`. Session id 0 is the
+// ELLA `fanout_node` channel-layer events. Newer captures register the
+// catalog as `fanout`, older ones as `ella_relay`. Session id 0 is the
 // process-wide global session; every other session is one channel, shared
 // by both node sides. Layouts are C natural alignment.
 // ---------------------------------------------------------------------------

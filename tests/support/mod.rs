@@ -2112,8 +2112,9 @@ pub fn write_temp_elog(name: &str, contents: &[u8]) -> PathBuf {
 }
 
 /// Current `fanout_node` catalog: five-u32 `CHANNEL_COUNT` plus
-/// `CHANNEL_COUNT_TOTAL`, provider name `fanout_node`.
-pub fn synthetic_elog_fanout_node() -> Vec<u8> {
+/// `CHANNEL_COUNT_TOTAL`, under provider name `name` (`fanout_node`, or
+/// `fanout` since corp/ella #699).
+pub fn synthetic_elog_fanout_named(name: &str) -> Vec<u8> {
     let mut w = Writer::new();
     w.event(
         ELLA_RELAY_PID,
@@ -2160,7 +2161,7 @@ pub fn synthetic_elog_fanout_node() -> Vec<u8> {
         0,
         &p_ella_relay_error(1, 1, 9, 1, 0),
     );
-    finish_elog(w, &[(ELLA_RELAY_PID, "fanout_node")])
+    finish_elog(w, &[(ELLA_RELAY_PID, name)])
 }
 
 pub const ELLA_ORIGIN_PID: u16 = 12;
@@ -2168,10 +2169,67 @@ pub const ELLA_ORIGIN_PID: u16 = 12;
 pub const ELLA_ORIGIN_SESSION: u64 = 5;
 
 /// An origin's channel with FRAME_SENT, OBJECT_TIMING, HISTORY_SEND and
-/// SEGMENT_FETCH, plus fanout_node FRAME_TOTALS and RING_STATE. `split`
-/// logs the moved events on the `ella` provider, joined by its
-/// SESSION_CREATE; otherwise on `fanout_node`, as before the split.
-pub fn synthetic_elog_ella_origin(split: bool) -> Vec<u8> {
+/// SEGMENT_FETCH, plus FRAME_TOTALS and RING_STATE on the fanout provider
+/// `fanout`. `split` logs the moved events on the `ella` provider, joined by
+/// its SESSION_CREATE; otherwise on `fanout`, as before the split.
+pub fn synthetic_elog_ella_origin(fanout: &str, split: bool) -> Vec<u8> {
+    let w = ella_origin_events(split);
+    if split {
+        finish_elog(w, &[(ELLA_RELAY_PID, fanout), (ELLA_ORIGIN_PID, "ella")])
+    } else {
+        finish_elog(w, &[(ELLA_RELAY_PID, fanout)])
+    }
+}
+
+// `eventlog_gen.awk` blobs for ELLA's `fanout_node` schema and for the
+// `fanout` and `ella` schemas that replaced it (corp/ella #699).
+pub const FANOUT_NODE_BLOB: &[u8] = include_bytes!("fanout_node_schema.edb");
+pub const FANOUT_BLOB: &[u8] = include_bytes!("fanout_schema.edb");
+pub const ELLA_BLOB: &[u8] = include_bytes!("ella_schema.edb");
+
+/// [`synthetic_elog_ella_origin`] as a v2 capture carrying decode blobs:
+/// `fanout_node` before the split, `fanout` and `ella` after it.
+pub fn synthetic_elog_ella_origin_blobs(split: bool) -> Vec<u8> {
+    let w = ella_origin_events(split);
+    if split {
+        finish_elog_blobs(
+            w,
+            &[
+                (ELLA_RELAY_PID, "fanout", FANOUT_BLOB),
+                (ELLA_ORIGIN_PID, "ella", ELLA_BLOB),
+            ],
+        )
+    } else {
+        finish_elog_blobs(w, &[(ELLA_RELAY_PID, "fanout_node", FANOUT_NODE_BLOB)])
+    }
+}
+
+/// A v2 capture whose providers each carry a decode blob.
+fn finish_elog_blobs(w: Writer, providers: &[(u16, &str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ELOG");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&CAPTURE_START.to_le_bytes());
+    out.extend_from_slice(&START_UTC_US.to_le_bytes());
+    out.extend_from_slice(&w.count.to_le_bytes());
+    out.extend_from_slice(&0u64.to_le_bytes());
+    out.extend_from_slice(&(providers.len() as u32).to_le_bytes());
+    for (id, name, blob) in providers {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&cstr(name, 32));
+        out.extend_from_slice(&edb_schema_id(blob));
+    }
+    out.extend_from_slice(&(providers.len() as u32).to_le_bytes());
+    for (_, _, blob) in providers {
+        out.extend_from_slice(&edb_schema_id(blob));
+        out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+        out.extend_from_slice(blob);
+    }
+    out.extend_from_slice(&w.events);
+    out
+}
+
+fn ella_origin_events(split: bool) -> Writer {
     let mut w = Writer::new();
     let s = ELLA_RELAY_SESSION;
     w.event(ELLA_RELAY_PID, 0, CAPTURE_START, 0, 2, 0, &[0]);
@@ -2306,14 +2364,7 @@ pub fn synthetic_elog_ella_origin(split: bool) -> Vec<u8> {
     }
     fetch.extend_from_slice(&1_500i32.to_le_bytes());
     w.event(moved_pid, 2, CAPTURE_START + 19_000, 0, 350, 0, &fetch);
-    if split {
-        finish_elog(
-            w,
-            &[(ELLA_RELAY_PID, "fanout_node"), (ELLA_ORIGIN_PID, "ella")],
-        )
-    } else {
-        finish_elog(w, &[(ELLA_RELAY_PID, "fanout_node")])
-    }
+    w
 }
 
 /// A node that declares itself via `NODE_INFO` while its attach set says
