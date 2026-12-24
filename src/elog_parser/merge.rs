@@ -37,8 +37,8 @@
 //!    ids that appear in more than one file must name the same provider.
 //!    v4 files announce providers in-band and the kernel recycles freed
 //!    ids, so there a provider continues the entry that held its id when
-//!    it was announced if the names match, and starts a new one
-//!    otherwise.
+//!    it was announced if the name and the schema id both match, and
+//!    starts a new one otherwise.
 //!
 //! Both the ordering and the clock check work off event timestamps and
 //! tolerate either header-anchor convention `elog` has used for rolled
