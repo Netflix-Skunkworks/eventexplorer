@@ -4810,15 +4810,7 @@ impl EventExplorerApp {
         let has_tcp = self.providers.iter().any(|p| p.name == "tcp");
         let has_hpts = self.providers.iter().any(|p| p.name == "hpts");
 
-        // Ascending by id, not file registration order, so the table
-        // reads as a stable, predictable list.
-        let mut providers_by_id: Vec<&Provider> = self.providers.iter().collect();
-        providers_by_id.sort_by_key(|p| p.id);
-        let tcp_stacks: Vec<&Provider> = providers_by_id
-            .iter()
-            .copied()
-            .filter(|p| p.name == "tcp")
-            .collect();
+        let tcp_stacks = super::events::tcp_stack_sessions(&self.providers);
 
         let info_area = egui::Area::new(info_id.with("area"))
             .order(egui::Order::Foreground)
@@ -4960,13 +4952,12 @@ impl EventExplorerApp {
                                             if fi.backlog_events > 0 {
                                                 row(
                                                     ui,
-                                                    "Backlog skipped",
+                                                    "Backlog (before capture start)",
                                                     format!(
                                                         "{} ({} event{})",
                                                         format_time_span(
-                                                            fi.capture_start.saturating_sub(
-                                                                fi.header_capture_start
-                                                            )
+                                                            fi.capture_start
+                                                                .saturating_sub(fi.backlog_start)
                                                                 as f64
                                                                 / 1_000_000.0,
                                                         ),
@@ -5045,27 +5036,13 @@ impl EventExplorerApp {
                                     );
                                 });
                                 ui.separator();
-                                if providers_by_id.is_empty() {
+                                if self.providers.is_empty() {
                                     ui.label(
                                         RichText::new("(no provider table)").weak().size(11.0),
                                     );
                                 } else {
-                                    let mut groups: std::collections::BTreeMap<
-                                        String,
-                                        (usize, u64, u64, u64),
-                                    > = std::collections::BTreeMap::new();
-                                    for p in &providers_by_id {
-                                        let name = if p.name.is_empty() {
-                                            "(unnamed)".to_string()
-                                        } else {
-                                            p.name.clone()
-                                        };
-                                        let e = groups.entry(name).or_insert((0, 0, 0, 0));
-                                        e.0 += 1;
-                                        e.1 += p.session_count as u64;
-                                        e.2 += p.event_count;
-                                        e.3 += p.byte_size;
-                                    }
+                                    let groups =
+                                        super::events::provider_name_totals(&self.providers);
                                     egui::Grid::new("agg_info_providers")
                                         .num_columns(5)
                                         .spacing([16.0, 2.0])
@@ -5160,17 +5137,15 @@ impl EventExplorerApp {
                                                     RichText::new("Sessions").weak().size(11.0),
                                                 );
                                                 ui.end_row();
-                                                for p in &tcp_stacks {
+                                                for &(id, sessions) in &tcp_stacks {
                                                     let name = self.tcp_samples.stack_label(
-                                                        p.id,
+                                                        id,
                                                         TCP_SESSION_ID_STACK_GLOBAL,
                                                     );
                                                     ui.label(RichText::new(name).size(11.0));
                                                     ui.label(
-                                                        RichText::new(format_count(
-                                                            p.session_count as u64,
-                                                        ))
-                                                        .size(11.0),
+                                                        RichText::new(format_count(sessions))
+                                                            .size(11.0),
                                                     );
                                                     ui.end_row();
                                                 }

@@ -70,8 +70,8 @@ fn invalid(msg: String) -> std::io::Error {
 /// them. Input order doesn't matter — the captures are sorted onto the
 /// time axis by their own origins first.
 ///
-/// Errors when the captures span more than one clock domain: see the
-/// module docs.
+/// Errors when the captures span more than one clock domain (see the
+/// module docs) or name different host uuids.
 pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture> {
     if captures.is_empty() {
         return Err(invalid("no captures to merge".to_string()));
@@ -82,7 +82,7 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
     // while the event streams are plainly an hour apart.
     captures.sort_by_key(|c| capture_origin(&c.9, &c.8));
     check_one_clock_domain(&captures)?;
-    let origin = capture_origin(&captures[0].9, &captures[0].8);
+    check_one_machine(&captures)?;
 
     let drops = total_drop_counters(&captures);
     let providers = merge_provider_tables(&mut captures);
@@ -91,7 +91,6 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
         merge_into(&mut merged, capture);
     }
     merged.9 = providers;
-    merged.8.capture_start = merged.8.capture_start.min(origin);
     [
         merged.8.dropped,
         merged.8.user_dropped_full,
@@ -157,22 +156,19 @@ fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
 }
 
 /// Where a capture's timeline really begins. A v4 header carries the
-/// file's own start, untrimmed, since a quiet per-session file looks like
-/// drained backlog; an earlier event wins. An older rolled file may
-/// repeat the first file's anchor, so there the parser's origin (trimmed
-/// past any drained backlog) yields to the first real event when it is
-/// later.
+/// file's own start, which drained backlog stamped before it doesn't
+/// move. An older rolled file may repeat the first file's anchor, so
+/// there the parser's origin (trimmed past any drained backlog) yields
+/// to the first real event when it is later.
 pub fn capture_origin(providers: &[Provider], info: &FileInfo) -> u64 {
+    if info.version >= 4 {
+        return info.header_capture_start;
+    }
     let first_event = providers
         .iter()
         .filter(|p| p.name != ELOG_PROVIDER_NAME)
         .filter_map(|p| p.first_ts)
         .min();
-    if info.version >= 4 {
-        return info
-            .header_capture_start
-            .min(first_event.unwrap_or(u64::MAX));
-    }
     info.capture_start.max(first_event.unwrap_or(0))
 }
 
@@ -203,6 +199,26 @@ fn check_one_clock_domain(captures: &[ParsedCapture]) -> Result<()> {
                     .to_string(),
             ));
         }
+    }
+    Ok(())
+}
+
+/// Reject a set whose files name different host uuids. A file without
+/// one can't be checked and passes.
+fn check_one_machine(captures: &[ParsedCapture]) -> Result<()> {
+    let mut uuids = captures
+        .iter()
+        .filter_map(|c| c.8.machine.as_ref())
+        .map(|m| m.hostuuid.as_str())
+        .filter(|u| !u.is_empty());
+    let Some(first) = uuids.next() else {
+        return Ok(());
+    };
+    if let Some(other) = uuids.find(|u| *u != first) {
+        return Err(invalid(format!(
+            "These captures are from different machines ({first} and {other}). \
+             Open each file individually instead."
+        )));
     }
     Ok(())
 }
@@ -992,9 +1008,8 @@ fn merge_schema(dst: &mut SchemaCapture, src: SchemaCapture) {
 }
 
 /// `dst` is the earlier capture, so it already holds the merged
-/// timeline's origin (and any backlog trim that produced it), which
-/// [`merge_captures`] lowers to the earliest file's origin; the later
-/// file extends the span and contributes its totals. The drop counters
+/// timeline's origin and the `start_utc_us` naming it (and any backlog
+/// trim that produced it); the later file extends the span and contributes its totals. The drop counters
 /// are cumulative, so [`merge_captures`] totals them across all files.
 fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {
     let FileInfo {
@@ -1002,6 +1017,7 @@ fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {
         capture_start: _,
         header_capture_start: _,
         backlog_events: _,
+        backlog_start: _,
         start_utc_us: _,
         capture_end,
         event_count,

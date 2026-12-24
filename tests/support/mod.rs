@@ -3981,6 +3981,9 @@ pub enum V4Op<'a> {
     Announce(&'a str, u64),
     /// Log one `<NAME>_PING` at this time.
     Ping(u64),
+    /// Announce `machine` as provider 9 and log a `MachineInfo` naming
+    /// this host uuid at this time.
+    Machine(&'a str, u64),
 }
 
 /// A closed v4 file on provider `pid`, opened at the first op's time,
@@ -3992,13 +3995,19 @@ pub fn synthetic_elog_v4_ops(pid: u16, ops: &[V4Op], drops: &[u64]) -> Vec<u8> {
         match *op {
             V4Op::Announce(name, ts) => v4_ping_provider(&mut w, pid, name, ts),
             V4Op::Ping(ts) => w.event(pid, 0, ts, 0x5000, 100, 300, &[0u8; 4]),
+            V4Op::Machine(uuid, ts) => {
+                v4_info(&mut w, 9, "machine", [0u8; 16], ts);
+                let mut info = cstr(uuid, 37);
+                info.resize(729, 0);
+                w.event(9, 0, ts, 0, 1, 0, &info);
+            }
         }
     }
     let mut counters = drops.to_vec();
     counters.resize(4, 0);
     counters.push(w.count);
     let start = match ops.first() {
-        Some(V4Op::Announce(_, ts) | V4Op::Ping(ts)) => *ts,
+        Some(V4Op::Announce(_, ts) | V4Op::Ping(ts) | V4Op::Machine(_, ts)) => *ts,
         None => CAPTURE_START,
     };
     let mut out = Vec::new();

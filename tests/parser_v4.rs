@@ -27,7 +27,7 @@ use support::{
     synthetic_elog_v4_ops, synthetic_elog_v4_ping_seq, synthetic_elog_v4_recycled_generic,
     synthetic_elog_v4_recycled_provider_id, synthetic_elog_v4_recycled_same_name,
     synthetic_elog_v4_stream, write_temp_elog,
-    V4Op::{Announce, Ping},
+    V4Op::{Announce, Machine, Ping},
     CAPTURE_START, TCP_PID,
 };
 
@@ -564,9 +564,16 @@ fn unknown_id_later_announced_keeps_its_id_and_one_elog_entry() {
         v
     };
     let elog_ids = |providers: &[Provider]| -> Vec<u16> {
-        providers.iter().filter(|p| p.name == "elog").map(|p| p.id).collect()
+        providers
+            .iter()
+            .filter(|p| p.name == "elog")
+            .map(|p| p.id)
+            .collect()
     };
-    assert_eq!(ids(&single.9), [("alpha".into(), 7, 1), ("provider_7".into(), 7, 1)]);
+    assert_eq!(
+        ids(&single.9),
+        [("alpha".into(), 7, 1), ("provider_7".into(), 7, 1)]
+    );
     assert_eq!(elog_ids(&single.9), [u16::MAX]);
 
     let paths = merged_paths(
@@ -577,7 +584,10 @@ fn unknown_id_later_announced_keeps_its_id_and_one_elog_entry() {
         ],
     );
     let merged = parse_elogs(&paths).expect("merge v4 files");
-    assert_eq!(ids(&merged.9), [("alpha".into(), 7, 2), ("provider_7".into(), 7, 1)]);
+    assert_eq!(
+        ids(&merged.9),
+        [("alpha".into(), 7, 2), ("provider_7".into(), 7, 1)]
+    );
     assert_eq!(elog_ids(&merged.9), [u16::MAX]);
 }
 
@@ -1011,17 +1021,143 @@ fn merged_quiet_session_file_keeps_the_earliest_origin() {
     assert!(fi.sources.iter().all(|s| s.capture_start == t));
 }
 
+const DAY_US: u64 = 86_400_000_000;
+
+/// The wall-clock time `fi` gives monotonic `ts`.
+fn utc(fi: &FileInfo, ts: u64) -> u64 {
+    event_explorer::app::utc_axis_origin(true, Some(fi), ts).expect("utc anchor")
+}
+
 #[test]
-fn merged_origin_is_the_earliest_event_before_a_header() {
-    // The second file's first event predates its own header.
-    let t = CAPTURE_START;
-    let paths = merged_paths(
-        "v4_early_event_origin",
+fn merged_backlog_keeps_the_header_utc_anchor() {
+    // The first file drains a day-old event from a provider's ring.
+    let t = CAPTURE_START + 2 * DAY_US;
+    let a = synthetic_elog_v4_ops(
+        7,
+        &[Announce("alpha", t), Ping(t - DAY_US), Ping(t + 1_000)],
+        &[],
+    );
+    let b = synthetic_elog_v4_ops(
+        7,
+        &[Announce("alpha", t + 10_000_000), Ping(t + 10_000_001)],
+        &[],
+    );
+    let alone = parse(&a).8;
+    let paths = merged_paths("v4_backlog_utc", &[a, b]);
+    let merged = parse_elogs(&paths).expect("merge rolled files").8;
+    assert_eq!(merged.capture_start, t);
+    assert_eq!(utc(&merged, t + 1_000), utc(&alone, t + 1_000));
+}
+
+#[test]
+fn merged_files_sort_by_header_not_backlog() {
+    // The later file drains an event older than the first file's header.
+    let t = CAPTURE_START + 2 * DAY_US;
+    let a = synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 1)], &[]);
+    let b = synthetic_elog_v4_ops(
+        7,
         &[
-            synthetic_elog_v4_ops(7, &[Announce("alpha", t + 20), Ping(t + 30)], &[]),
-            synthetic_elog_v4_ops(7, &[Announce("alpha", t + 10), Ping(t + 5)], &[]),
+            Announce("alpha", t + 10_000_000),
+            Ping(t - DAY_US),
+            Ping(t + 10_000_001),
+        ],
+        &[],
+    );
+    let alone = parse(&a).8;
+    let paths = merged_paths("v4_backlog_order", &[a, b]);
+    let merged = parse_elogs(&paths).expect("merge rolled files").8;
+    assert_eq!(merged.capture_start, t);
+    assert_eq!(utc(&merged, t + 1), utc(&alone, t + 1));
+    let names: Vec<&str> = merged.sources.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["v4_backlog_order_0.elog", "v4_backlog_order_1.elog"]
+    );
+}
+
+#[test]
+fn merged_drop_spans_ignore_backlog() {
+    // The second run starts an hour after the first ends but drains a
+    // day-old event.
+    let t = CAPTURE_START + 2 * DAY_US;
+    let hour = 3_600_000_000;
+    let paths = merged_paths(
+        "v4_backlog_drops",
+        &[
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 1)], &[5]),
+            synthetic_elog_v4_ops(
+                7,
+                &[
+                    Announce("alpha", t + hour),
+                    Ping(t - DAY_US),
+                    Ping(t + hour + 1),
+                ],
+                &[3],
+            ),
         ],
     );
-    let fi = parse_elogs(&paths).expect("merge session files").8;
-    assert_eq!(fi.capture_start, t + 5);
+    let fi = parse_elogs(&paths).expect("merge two runs").8;
+    assert_eq!(fi.dropped, 8);
+}
+
+#[test]
+fn v4_backlog_is_counted_without_moving_the_origin() {
+    let t = CAPTURE_START + 2 * DAY_US;
+    let bytes = synthetic_elog_v4_ops(
+        7,
+        &[
+            Announce("alpha", t),
+            Ping(t - DAY_US),
+            Ping(t - DAY_US + 5),
+            Ping(t + 1_000),
+        ],
+        &[],
+    );
+    let fi = parse(&bytes).8;
+    assert_eq!(fi.capture_start, t);
+    assert_eq!(fi.backlog_events, 2);
+    assert_eq!(fi.backlog_start, t - DAY_US);
+    let info = run_cli("v4_backlog_info.elog", &bytes, &["stats"]);
+    assert!(
+        info.contains("backlog:         2 event(s) spanning 86400.000s before capture start"),
+        "{info}"
+    );
+    assert!(!info.contains("live start"), "{info}");
+}
+
+#[test]
+fn merge_refuses_files_from_different_machines() {
+    let t = CAPTURE_START;
+    let file = |uuid: Option<&str>, at: u64| match uuid {
+        Some(u) => synthetic_elog_v4_ops(
+            7,
+            &[Machine(u, at), Announce("alpha", at), Ping(at + 1)],
+            &[],
+        ),
+        None => synthetic_elog_v4_ops(7, &[Announce("alpha", at), Ping(at + 1)], &[]),
+    };
+    let host_a = "11111111-2222-3333-4444-555555555555";
+    let host_b = "66666666-7777-8888-9999-000000000000";
+
+    let paths = merged_paths(
+        "v4_two_hosts",
+        &[file(Some(host_a), t), file(Some(host_b), t + 10)],
+    );
+    let err = parse_elogs(&paths)
+        .expect_err("files from two hosts")
+        .to_string();
+    assert!(err.contains("different machines"), "{err}");
+
+    let paths = merged_paths(
+        "v4_one_host",
+        &[file(Some(host_a), t), file(Some(host_a), t + 10)],
+    );
+    let fi = parse_elogs(&paths).expect("files from one host").8;
+    assert_eq!(fi.machine.expect("machine info").hostuuid, host_a);
+
+    let paths = merged_paths(
+        "v4_unnamed_host",
+        &[file(Some(host_a), t), file(None, t + 10)],
+    );
+    parse_elogs(&paths).expect("a file without a host uuid");
 }

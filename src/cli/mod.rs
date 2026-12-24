@@ -406,14 +406,16 @@ pub fn run() {
         }
     }
     println!("  capture_start:   {} us", file_info.header_capture_start);
+    if file_info.capture_start != file_info.header_capture_start {
+        println!("  live start:      {} us", file_info.capture_start);
+    }
     if file_info.backlog_events > 0 {
         println!(
-            "  live start:      {} us (skipped {} backlog event(s) spanning {:.3}s)",
-            file_info.capture_start,
+            "  backlog:         {} event(s) spanning {:.3}s before capture start",
             file_info.backlog_events,
             file_info
                 .capture_start
-                .saturating_sub(file_info.header_capture_start) as f64
+                .saturating_sub(file_info.backlog_start) as f64
                 / 1_000_000.0,
         );
     }

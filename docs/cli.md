@@ -71,11 +71,9 @@ within a single boot:
   opened on drained ring backlog (see
   [file-format.md](file-format.md#drained-ring-backlog)) still passes.
   The refusal asks you to open each file individually.
-- **Different provider numbering.** Provider ids are assigned per file
-  and the sample streams key on them, so an id present in more than one
-  file must name the same provider.
-
-The provider check names the conflicting id. Open the files separately.
+- **Different machines.** When two files both carry a `MachineInfo`
+  host uuid and the uuids differ, the refusal names both. A file without
+  one isn't checked.
 
 Each file is parsed in turn and drops what the subcommand doesn't read
 before the next one loads, so a command that reads one provider

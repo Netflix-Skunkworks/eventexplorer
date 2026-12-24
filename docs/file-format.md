@@ -96,10 +96,10 @@ captured in between — and uses it as the origin
 (`effective_capture_start` in
 [`src/elog_parser/core.rs`](../src/elog_parser/core.rs)). `FileInfo`
 keeps the header value in `header_capture_start` and reports the skipped
-span in `backlog_events`; `elog_cli info` prints a `live start` line and
-the GUI a "Backlog skipped" row when they differ. Backlog events are
-still decoded — only the origin moves, so the identity records they carry
-apply as usual.
+events in `backlog_events` (the oldest at `backlog_start`); `elog_cli
+info` prints `live start` and `backlog` lines and the GUI a "Backlog
+(before capture start)" row. Backlog events are still decoded — only the
+origin moves, so the identity records they carry apply as usual.
 
 The recovery needs the backlog to be visible in the file. On a rolled
 capture only the first file holds it: the rings are empty by the second
@@ -177,6 +177,10 @@ blob section:
   `FileInfo::event_count`). One closes every file; a stream segment also
   writes one before each `SEG_SYNC`. Values are cumulative, so the last
   one wins.
+- `capture_start` is the file's own start and stays the origin. Drained
+  ring backlog is stamped before it; `backlog_events` counts those
+  events. A merged set takes the earliest header's `capture_start` and
+  `start_utc_us`, and orders files and drop-counter spans by header.
 - An 8-byte tail follows the final `EVT_COUNTERS`: `counters_length:u32`
   (that event's `event_length`) and ASCII `ELGE`.
 

@@ -78,10 +78,13 @@ pub struct FileInfo {
     /// span. Equal to [`Self::capture_start`] on a capture with no
     /// backlog.
     pub header_capture_start: u64,
-    /// Events that predate [`Self::capture_start`], i.e. the drained
-    /// backlog the effective origin skipped over. `0` when
-    /// [`Self::capture_start`] is the header value verbatim.
+    /// Events that predate [`Self::capture_start`], i.e. drained
+    /// backlog: on a v4 file, events stamped before the header; before
+    /// v4, those the effective origin skipped over.
     pub backlog_events: usize,
+    /// The oldest backlog event's timestamp; [`Self::capture_start`]
+    /// when there is none.
+    pub backlog_start: u64,
     pub start_utc_us: u64,
     /// Raw monotonic timestamp of the last event seen in the capture
     /// (the max across every event header, not just decoded ones).

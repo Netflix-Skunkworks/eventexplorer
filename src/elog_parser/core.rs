@@ -660,6 +660,9 @@ fn parse_elog_from(
     // Leading event timestamps, in file order, for `effective_capture_start`.
     let mut ts_probe: Vec<u64> = Vec::with_capacity(BACKLOG_PROBE_EVENTS);
     let mut total_events: usize = 0;
+    // Events stamped before the header's capture_start, and the oldest.
+    let mut early_events: usize = 0;
+    let mut earliest_ts = capture_start;
     let mut machine_info: Option<MachineInfo> = None;
 
     let mut last_counters: Option<[u64; COUNTER_KNOWN]> = None;
@@ -851,6 +854,10 @@ fn parse_elog_from(
             last_event_ts = timestamp;
         }
         total_events += 1;
+        if timestamp < capture_start {
+            early_events += 1;
+            earliest_ts = earliest_ts.min(timestamp);
+        }
         if ts_probe.len() < BACKLOG_PROBE_EVENTS {
             ts_probe.push(timestamp);
         }
@@ -2254,11 +2261,13 @@ fn parse_elog_from(
         split_schema,
     );
 
-    // A v4 header's capture_start is the file's own start.
-    let (effective_start, backlog_events) = if is_v4 {
-        (capture_start, 0)
+    // A v4 header's capture_start is the file's own start; backlog
+    // drained from a provider's ring is stamped before it.
+    let (effective_start, backlog_events, backlog_start) = if is_v4 {
+        (capture_start, early_events, earliest_ts)
     } else {
-        effective_capture_start(capture_start, &ts_probe, total_events)
+        let (start, n) = effective_capture_start(capture_start, &ts_probe, total_events);
+        (start, n, capture_start)
     };
 
     if is_v4 {
@@ -2272,6 +2281,7 @@ fn parse_elog_from(
         capture_start: effective_start,
         header_capture_start: capture_start,
         backlog_events,
+        backlog_start,
         start_utc_us,
         capture_end: last_event_ts,
         event_count: counters[COUNTER_EVENTS],

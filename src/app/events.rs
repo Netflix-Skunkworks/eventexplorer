@@ -135,7 +135,9 @@ fn provider_groups(providers: &[Provider]) -> Vec<ProviderGroup> {
     for p in providers {
         let name = display_name(&p.name);
         if let Some(g) = groups.iter_mut().find(|g| g.name == name) {
-            g.ids.push(p.id);
+            if !g.ids.contains(&p.id) {
+                g.ids.push(p.id);
+            }
             g.event_count += p.event_count;
             g.byte_size += p.byte_size;
             for ev in &p.events {
@@ -162,6 +164,37 @@ fn provider_groups(providers: &[Provider]) -> Vec<ProviderGroup> {
         groups[idx].color = series_color(rank);
     }
     groups
+}
+
+/// Per provider name: (distinct ids, sessions, events, bytes).
+pub(crate) fn provider_name_totals(
+    providers: &[Provider],
+) -> std::collections::BTreeMap<String, (usize, u64, u64, u64)> {
+    let mut ids: std::collections::BTreeMap<String, Vec<u16>> = Default::default();
+    let mut totals: std::collections::BTreeMap<String, (usize, u64, u64, u64)> = Default::default();
+    for p in providers {
+        let name = display_name(&p.name);
+        let seen = ids.entry(name.clone()).or_default();
+        if !seen.contains(&p.id) {
+            seen.push(p.id);
+        }
+        let e = totals.entry(name).or_default();
+        e.0 = seen.len();
+        e.1 += p.session_count as u64;
+        e.2 += p.event_count;
+        e.3 += p.byte_size;
+    }
+    totals
+}
+
+/// Each `tcp` provider id with its entries' summed session count,
+/// ascending by id.
+pub(crate) fn tcp_stack_sessions(providers: &[Provider]) -> Vec<(u16, u64)> {
+    let mut stacks: std::collections::BTreeMap<u16, u64> = Default::default();
+    for p in providers.iter().filter(|p| p.name == "tcp") {
+        *stacks.entry(p.id).or_default() += p.session_count as u64;
+    }
+    stacks.into_iter().collect()
 }
 
 fn merge_stat(dst: &mut EventStat, src: &EventStat) {
@@ -980,7 +1013,10 @@ fn field_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{display_name, provider_groups, EventStat, Provider};
+    use super::{
+        display_name, provider_groups, provider_name_totals, tcp_stack_sessions, EventStat,
+        Provider,
+    };
 
     fn provider(id: u16, name: &str, events: Vec<EventStat>) -> Provider {
         let event_count = events.iter().map(|e| e.count).sum();
@@ -1039,5 +1075,20 @@ mod tests {
         assert!(groups[0].events.iter().any(|e| e.event_id == 6));
         assert_eq!(groups[1].name, "hpts");
         assert_eq!(display_name(""), "(unnamed)");
+    }
+
+    #[test]
+    fn reannounced_providers_count_once_per_id() {
+        let mut tcp = vec![
+            provider(1, "tcp", vec![stat(5, "RTT", 10, 400)]),
+            provider(1, "tcp", vec![stat(5, "RTT", 4, 160)]),
+            provider(2, "tcp", vec![stat(5, "RTT", 1, 40)]),
+        ];
+        for (p, sessions) in tcp.iter_mut().zip([3, 2, 1]) {
+            p.session_count = sessions;
+        }
+        assert_eq!(provider_groups(&tcp)[0].ids, vec![1, 2]);
+        assert_eq!(provider_name_totals(&tcp)["tcp"], (2, 6, 15, 600));
+        assert_eq!(tcp_stack_sessions(&tcp), vec![(1, 5), (2, 1)]);
     }
 }
