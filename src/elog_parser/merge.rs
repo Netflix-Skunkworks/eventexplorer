@@ -33,8 +33,11 @@
 //!    from either side of a reboot disagree by the whole uptime.
 //! 2. **One provider numbering.** Provider ids are assigned per file, and
 //!    `TcpStateSample`/`EllaEvent`/`GenericEvent` and the profile maps
-//!    key on them. A rolled set carries the same table forward, so ids
-//!    that appear in more than one file must name the same provider.
+//!    key on them. A pre-v4 rolled set carries the same table forward, so
+//!    ids that appear in more than one file must name the same provider.
+//!    v4 files announce providers in-band and the kernel recycles freed
+//!    ids, so there a provider is matched on id and name, and an id under
+//!    a new name starts a new provider.
 //!
 //! Both the ordering and the clock check work off event timestamps and
 //! tolerate either header-anchor convention `elog` has used for rolled
@@ -154,7 +157,9 @@ fn merge_into(dst: &mut ParsedCapture, src: ParsedCapture) -> Result<()> {
         d_schema,
     ) = dst;
 
-    merge_providers(d_providers, s_providers)?;
+    // v4 announces providers in-band as the kernel recycles their ids.
+    let recycles_ids = d_info.version >= 4 && s_info.version >= 4;
+    merge_providers(d_providers, s_providers, recycles_ids)?;
     // The profiles are independent, so the big ones merge in parallel.
     join(
         || {
@@ -252,7 +257,7 @@ fn resort_sessions(sessions: &mut Sessions) {
     sessions.iter_mut().for_each(|(_, events)| sort_one(events));
 }
 
-fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<()> {
+fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>, recycles_ids: bool) -> Result<()> {
     for provider in src {
         let Provider {
             id,
@@ -269,11 +274,16 @@ fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<()> {
             events,
         } = provider;
 
-        // A file can hold several providers under one recycled id.
+        // A file can hold several providers under one recycled id, and
+        // a v4 id can be recycled between two files of the set.
         let Some(existing) = dst
             .iter()
             .position(|p| p.id == id && p.name == name)
-            .or_else(|| dst.iter().position(|p| p.id == id))
+            .or_else(|| {
+                (!recycles_ids)
+                    .then(|| dst.iter().position(|p| p.id == id))
+                    .flatten()
+            })
             .map(|i| &mut dst[i])
         else {
             dst.push(Provider {

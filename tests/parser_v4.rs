@@ -22,8 +22,9 @@ mod support;
 use event_explorer::elog_parser::*;
 use support::{
     rebuild_elsr_segments, synthetic_elog_cpu_only_split_schema, synthetic_elog_v3,
-    synthetic_elog_v4, synthetic_elog_v4_cpu_only_split_schema, synthetic_elog_v4_late_provider,
-    synthetic_elog_v4_recycled_provider_id, synthetic_elog_v4_stream,
+    synthetic_elog_v4, synthetic_elog_v4_announced, synthetic_elog_v4_cpu_only_split_schema,
+    synthetic_elog_v4_late_provider, synthetic_elog_v4_recycled_provider_id,
+    synthetic_elog_v4_stream, write_temp_elog, CAPTURE_START,
 };
 
 fn parse(bytes: &[u8]) -> ParsedCapture {
@@ -214,6 +215,27 @@ fn v4_recycled_provider_id_starts_a_new_provider() {
         .map(|p| (p.name.as_str(), p.event_count))
         .collect();
     assert_eq!(counts, [("tcp", 2), ("renamed", 4)]);
+}
+
+#[test]
+fn v4_id_recycled_between_rolled_files_starts_a_new_provider() {
+    let paths: Vec<String> = [("tcp", 1_000), ("renamed", 2_000)]
+        .iter()
+        .enumerate()
+        .map(|(i, &(name, dt))| {
+            let bytes = synthetic_elog_v4_announced(5, name, CAPTURE_START + dt, 2, &[]);
+            let path = write_temp_elog(&format!("v4_recycled_across_{i}.elog"), &bytes);
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let merged = parse_elogs(&paths).expect("merge files with a recycled id");
+    let entries: Vec<(&str, u64)> = merged
+        .9
+        .iter()
+        .filter(|p| p.id == 5)
+        .map(|p| (p.name.as_str(), p.event_count))
+        .collect();
+    assert_eq!(entries, [("tcp", 2), ("renamed", 2)]);
 }
 
 #[test]

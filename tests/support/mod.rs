@@ -3428,6 +3428,31 @@ pub fn synthetic_elog_v4_recycled_provider_id() -> (Vec<u8>, u16) {
     (out, pid)
 }
 
+/// A v4 file that announces `name` as provider `pid` at `ts`, then holds
+/// `n` events on it, a final `EVT_COUNTERS` of `drops`, and the tail.
+pub fn synthetic_elog_v4_announced(
+    pid: u16,
+    name: &str,
+    ts: u64,
+    n: u64,
+    drops: &[u64],
+) -> Vec<u8> {
+    let mut w = Writer::new();
+    v4_info(&mut w, pid, name, [0u8; 16], ts);
+    for i in 0..n {
+        w.event(pid, 0, ts + 1 + i, 0x4000, 100, 300, &[0u8; 32]);
+    }
+    let mut counters = drops.to_vec();
+    counters.resize(4, 0);
+    counters.push(n);
+    let mut out = Vec::new();
+    v4_header(&mut out);
+    out.extend_from_slice(&w.events);
+    let len = v4_counters(&mut out, newest_ts(&w.events), &counters);
+    v4_tail(&mut out, len);
+    out
+}
+
 pub const ELSR_SEG_START: u8 = 1;
 pub const ELSR_SEG_DATA: u8 = 2;
 pub const ELSR_SEG_END: u8 = 3;
