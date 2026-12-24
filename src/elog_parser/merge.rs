@@ -269,7 +269,13 @@ fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<()> {
             events,
         } = provider;
 
-        let Some(existing) = dst.iter_mut().find(|p| p.id == id) else {
+        // A file can hold several providers under one recycled id.
+        let Some(existing) = dst
+            .iter()
+            .position(|p| p.id == id && p.name == name)
+            .or_else(|| dst.iter().position(|p| p.id == id))
+            .map(|i| &mut dst[i])
+        else {
             dst.push(Provider {
                 id,
                 name,

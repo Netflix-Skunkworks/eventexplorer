@@ -3410,6 +3410,24 @@ pub fn synthetic_elog_v4_cpu_only_split_schema(n_samples: u64) -> Vec<u8> {
     out
 }
 
+/// [`synthetic_elog_v4_late_provider`] after which the late provider's
+/// id is recycled: re-announced as "renamed" with no schema, then two
+/// more events on that id. Returns the bytes and the recycled id.
+pub fn synthetic_elog_v4_recycled_provider_id() -> (Vec<u8>, u16) {
+    let (mut w, _, pid) = late_provider_events(true);
+    let ts = newest_ts(&w.events) + 1_000;
+    v4_info(&mut w, pid, "renamed", [0u8; 16], ts);
+    for i in 0..2 {
+        w.event(pid, 0, ts + i, 0x3000, 100, 300, &[0u8; 32]);
+    }
+    let mut out = Vec::new();
+    v4_header(&mut out);
+    out.extend_from_slice(&w.events);
+    let len = v4_counters(&mut out, newest_ts(&w.events), &[0, 0, 0, 0, 4]);
+    v4_tail(&mut out, len);
+    (out, pid)
+}
+
 pub const ELSR_SEG_START: u8 = 1;
 pub const ELSR_SEG_DATA: u8 = 2;
 pub const ELSR_SEG_END: u8 = 3;

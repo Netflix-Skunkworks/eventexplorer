@@ -250,6 +250,9 @@ fn scan_file(
                 let npid = le_u16(payload, 0);
                 let end = payload[2..34].iter().position(|&b| b == 0).unwrap_or(32) + 2;
                 let name = String::from_utf8_lossy(&payload[2..end]).to_string();
+                if prov_name.get(&npid).is_some_and(|old| *old != name) {
+                    schema_by_pid.remove(&npid);
+                }
                 prov_kind.insert(npid, provider_kind_for_name(&name));
                 prov_name.insert(npid, name);
                 let mut sid = [0u8; SCHEMA_ID_LEN];

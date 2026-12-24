@@ -23,7 +23,7 @@ use event_explorer::elog_parser::*;
 use support::{
     rebuild_elsr_segments, synthetic_elog_cpu_only_split_schema, synthetic_elog_v3,
     synthetic_elog_v4, synthetic_elog_v4_cpu_only_split_schema, synthetic_elog_v4_late_provider,
-    synthetic_elog_v4_stream,
+    synthetic_elog_v4_recycled_provider_id, synthetic_elog_v4_stream,
 };
 
 fn parse(bytes: &[u8]) -> ParsedCapture {
@@ -175,6 +175,45 @@ fn v4_in_band_cpu_provider_detects_split_schema() {
     );
     assert!(sizes.contains("CPU_SAMPLE"), "{sizes}");
     assert!(!sizes.contains("THREAD_CREATE"), "{sizes}");
+}
+
+#[test]
+fn v4_recycled_provider_id_starts_a_new_provider() {
+    let (bytes, pid) = synthetic_elog_v4_recycled_provider_id();
+    let v4 = parse(&bytes);
+    let entries: Vec<(&str, u64, Option<&str>)> =
+        v4.9.iter()
+            .filter(|p| p.id == pid)
+            .map(|p| (p.name.as_str(), p.event_count, p.schema_name.as_deref()))
+            .collect();
+    assert_eq!(entries, [("tcp", 1, Some("tcp")), ("renamed", 2, None)]);
+    assert_eq!(v4.8.skipped_other_providers, 2);
+    assert!(!v4.0.contains_key(&0x3000));
+
+    let sizes = run_cli("v4_recycled_sizes.elog", &bytes, &["sizes"]);
+    assert!(
+        sizes
+            .lines()
+            .any(|l| l.starts_with("renamed") && l.contains("id_100")),
+        "{sizes}"
+    );
+
+    let paths: Vec<String> = ["v4_recycled_0.elog", "v4_recycled_1.elog"]
+        .iter()
+        .map(|name| {
+            let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+            std::fs::write(&path, &bytes).expect("write fixture");
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let merged = parse_elogs(&paths).expect("merge recycled-id files");
+    let counts: Vec<(&str, u64)> = merged
+        .9
+        .iter()
+        .filter(|p| p.id == pid)
+        .map(|p| (p.name.as_str(), p.event_count))
+        .collect();
+    assert_eq!(counts, [("tcp", 2), ("renamed", 4)]);
 }
 
 #[test]
