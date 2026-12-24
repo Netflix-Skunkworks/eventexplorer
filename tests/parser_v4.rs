@@ -245,6 +245,34 @@ fn v4_id_recycled_between_rolled_files_starts_a_new_provider() {
 }
 
 #[test]
+fn merged_drop_counters_add_up_across_runs() {
+    // Cumulative per run; the third file starts a new run.
+    let drops = [[5, 1, 0, 0], [9, 1, 0, 2], [3, 0, 0, 0], [4, 0, 1, 0]];
+    let mut paths: Vec<String> = drops
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let ts = CAPTURE_START + 1_000 * (i as u64 + 1);
+            let bytes = synthetic_elog_v4_announced(5, "tcp", ts, 2, d);
+            let path = write_temp_elog(&format!("v4_drops_{i}.elog"), &bytes);
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    paths.reverse();
+    let fi = parse_elogs(&paths).expect("merge drop-counter files").8;
+    assert_eq!(
+        [
+            fi.dropped,
+            fi.user_dropped_full,
+            fi.user_dropped_prejoin,
+            fi.user_dropped_late
+        ],
+        [13, 1, 1, 2]
+    );
+    assert_eq!(fi.event_count, 8);
+}
+
+#[test]
 fn v4_stream_segment_rebuilds_with_empty_seg_end() {
     let (stream, final_counters) = synthetic_elog_v4_stream(true);
     let segs = rebuild_elsr_segments(&stream);

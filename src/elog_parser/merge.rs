@@ -81,12 +81,48 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
     captures.sort_by_key(|c| capture_origin(&c.9, &c.8));
     check_one_clock_domain(&captures)?;
 
+    let drops = total_drop_counters(&captures);
     let mut merged = captures.remove(0);
     for capture in captures {
         merge_into(&mut merged, capture)?;
     }
+    [
+        merged.8.dropped,
+        merged.8.user_dropped_full,
+        merged.8.user_dropped_prejoin,
+        merged.8.user_dropped_late,
+    ] = drops;
     resort_sessions(&mut merged.0);
     Ok(merged)
+}
+
+/// The drop counters for time-ordered `captures`. Each file carries the
+/// subscription's cumulative counters, so within one run the latest value
+/// is the total; a counter that goes down marks a new run, and the run
+/// before it adds its final value. A file with every counter at zero
+/// (e.g. a v4 file whose writer never closed it) carries none.
+fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
+    let mut done = [0u64; 4];
+    let mut last = [0u64; 4];
+    for c in captures {
+        let i = &c.8;
+        let now = [
+            i.dropped,
+            i.user_dropped_full,
+            i.user_dropped_prejoin,
+            i.user_dropped_late,
+        ];
+        if now == [0; 4] && i.event_count == 0 {
+            continue;
+        }
+        for k in 0..4 {
+            if now[k] < last[k] {
+                done[k] += last[k];
+            }
+            last[k] = now[k];
+        }
+    }
+    std::array::from_fn(|k| done[k] + last[k])
 }
 
 /// Where a capture's timeline really begins: the later of the parser's
@@ -910,7 +946,8 @@ fn merge_schema(dst: &mut SchemaCapture, src: SchemaCapture) {
 
 /// `dst` is the earlier capture, so it already holds the merged
 /// timeline's origin (and the backlog trim that produced it); the later
-/// file extends the span and contributes its totals.
+/// file extends the span and contributes its totals. The drop counters
+/// are cumulative, so [`merge_captures`] totals them across all files.
 fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {
     let FileInfo {
         version,
@@ -920,10 +957,10 @@ fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {
         start_utc_us: _,
         capture_end,
         event_count,
-        dropped,
-        user_dropped_full,
-        user_dropped_prejoin,
-        user_dropped_late,
+        dropped: _,
+        user_dropped_full: _,
+        user_dropped_prejoin: _,
+        user_dropped_late: _,
         parsed,
         skipped_other_providers,
         sources,
@@ -936,10 +973,6 @@ fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {
     }
     dst.capture_end = dst.capture_end.max(capture_end);
     dst.event_count += event_count;
-    dst.dropped += dropped;
-    dst.user_dropped_full += user_dropped_full;
-    dst.user_dropped_prejoin += user_dropped_prejoin;
-    dst.user_dropped_late += user_dropped_late;
     dst.parsed += parsed;
     dst.skipped_other_providers += skipped_other_providers;
     dst.sources.extend(sources);
