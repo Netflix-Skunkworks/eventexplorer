@@ -22,10 +22,11 @@ mod support;
 use event_explorer::elog_parser::*;
 use support::{
     rebuild_elsr_segments, synthetic_elog_cpu_only_split_schema, synthetic_elog_v3,
-    synthetic_elog_v4, synthetic_elog_v4_announced, synthetic_elog_v4_cpu_only_split_schema,
-    synthetic_elog_v4_late_provider, synthetic_elog_v4_ops, synthetic_elog_v4_ping_seq,
-    synthetic_elog_v4_recycled_generic, synthetic_elog_v4_recycled_provider_id,
-    synthetic_elog_v4_recycled_same_name, synthetic_elog_v4_stream, write_temp_elog,
+    synthetic_elog_v3_reannounced, synthetic_elog_v4, synthetic_elog_v4_announced,
+    synthetic_elog_v4_cpu_only_split_schema, synthetic_elog_v4_late_provider,
+    synthetic_elog_v4_ops, synthetic_elog_v4_ping_seq, synthetic_elog_v4_recycled_generic,
+    synthetic_elog_v4_recycled_provider_id, synthetic_elog_v4_recycled_same_name,
+    synthetic_elog_v4_stream, write_temp_elog,
     V4Op::{Announce, Ping},
     CAPTURE_START, TCP_PID,
 };
@@ -449,6 +450,66 @@ fn merged_entries(tag: &str, files: &[Vec<u8>]) -> Vec<(String, u64)> {
 
 fn entries(v: &[(&str, u64)]) -> Vec<(String, u64)> {
     v.iter().map(|&(n, c)| (n.to_string(), c)).collect()
+}
+
+fn merged_paths(tag: &str, files: &[Vec<u8>]) -> Vec<String> {
+    files
+        .iter()
+        .enumerate()
+        .map(|(i, bytes)| {
+            let path = write_temp_elog(&format!("{tag}_{i}.elog"), bytes);
+            path.to_string_lossy().into_owned()
+        })
+        .collect()
+}
+
+/// Provider 7's `(name, event_count, has schema)` entries.
+fn id7(providers: &[Provider]) -> Vec<(&str, u64, bool)> {
+    providers
+        .iter()
+        .filter(|p| p.id == 7)
+        .map(|p| (p.name.as_str(), p.event_count, p.schema_id.is_some()))
+        .collect()
+}
+
+#[test]
+fn merged_v3_files_with_an_in_band_recycle_keep_both_holders() {
+    let paths = merged_paths(
+        "v3_recycle",
+        &[
+            synthetic_elog_v3_reannounced(CAPTURE_START, "beta", [0; 16]),
+            synthetic_elog_v3_reannounced(CAPTURE_START + 10_000_000, "beta", [0; 16]),
+        ],
+    );
+    let merged = parse_elogs(&paths).expect("merge v3 files");
+    assert_eq!(id7(&merged.9), [("alpha", 2, false), ("beta", 2, false)]);
+}
+
+#[test]
+fn merged_v3_in_band_recycle_then_v4() {
+    let paths = merged_paths(
+        "v3_recycle_v4",
+        &[
+            synthetic_elog_v3_reannounced(CAPTURE_START, "beta", [0; 16]),
+            synthetic_elog_v4_announced(9, "gamma", CAPTURE_START + 10_000_000, 2, &[]),
+        ],
+    );
+    let merged = parse_elogs(&paths).expect("merge v3 then v4");
+    assert_eq!(id7(&merged.9), [("alpha", 1, false), ("beta", 1, false)]);
+    assert!(merged.9.iter().any(|p| p.id == 9 && p.name == "gamma"));
+}
+
+#[test]
+fn merged_v3_reschema_keeps_one_entry_per_schema() {
+    let paths = merged_paths(
+        "v3_reschema",
+        &[
+            synthetic_elog_v3_reannounced(CAPTURE_START, "alpha", [0xAB; 16]),
+            synthetic_elog_v3_reannounced(CAPTURE_START + 10_000_000, "alpha", [0xAB; 16]),
+        ],
+    );
+    let merged = parse_elogs(&paths).expect("merge v3 files");
+    assert_eq!(id7(&merged.9), [("alpha", 2, false), ("alpha", 2, true)]);
 }
 
 #[test]

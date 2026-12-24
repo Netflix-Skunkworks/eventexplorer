@@ -34,7 +34,8 @@
 //! 2. **One provider numbering.** Provider ids are assigned per file, and
 //!    `TcpStateSample`/`EllaEvent`/`GenericEvent` and the profile maps
 //!    key on them. A pre-v4 rolled set carries the same table forward, so
-//!    ids that appear in more than one file must name the same provider.
+//!    ids that appear in more than one file must name the same provider,
+//!    and each entry folds into an earlier file's (id, name, schema id).
 //!    v4 files announce providers in-band and the kernel recycles freed
 //!    ids, so a v4 provider is keyed on (id, name, schema id): every
 //!    announcement of that key, in any file, folds into one entry.
@@ -328,29 +329,34 @@ fn merge_provider_tables(captures: &mut [ParsedCapture]) -> Result<Vec<Provider>
     Ok(merged)
 }
 
-/// Merge a pre-v4 table into `dst` by id; returns each source entry's
-/// merged index.
+/// Merge a pre-v4 table into `dst`, folding each provider into an
+/// earlier file's entry with its (id, name, schema id); returns each
+/// source entry's merged index. A file's own entries stay apart, since
+/// a v2/v3 file may recycle an id in band.
 fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<Vec<usize>> {
+    let base = dst.len();
     let mut map = Vec::with_capacity(src.len());
     for provider in src {
-        let Some(i) = dst
-            .iter()
-            .position(|p| p.id == provider.id && p.name == provider.name)
-            .or_else(|| dst.iter().position(|p| p.id == provider.id))
-        else {
-            map.push(dst.len());
-            dst.push(provider);
+        let earlier = &dst[..base];
+        if let Some(i) = earlier.iter().position(|p| {
+            p.id == provider.id && p.name == provider.name && p.schema_id == provider.schema_id
+        }) {
+            map.push(i);
+            merge_provider(&mut dst[i], provider);
             continue;
-        };
-        if dst[i].name != provider.name {
+        }
+        let same_name = earlier
+            .iter()
+            .any(|p| p.id == provider.id && p.name == provider.name);
+        if let Some(other) = earlier.iter().find(|p| p.id == provider.id && !same_name) {
             return Err(invalid(format!(
                 "captures are not from the same elog run: provider id {} is {:?} in one file \
                  and {:?} in another. Open these files separately.",
-                provider.id, dst[i].name, provider.name,
+                provider.id, other.name, provider.name,
             )));
         }
-        map.push(i);
-        merge_provider(&mut dst[i], provider);
+        map.push(dst.len());
+        dst.push(provider);
     }
     Ok(map)
 }

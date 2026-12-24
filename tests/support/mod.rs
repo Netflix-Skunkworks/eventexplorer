@@ -4008,3 +4008,26 @@ pub fn synthetic_elog_v4_ops(pid: u16, ops: &[V4Op], drops: &[u64]) -> Vec<u8> {
     v4_tail(&mut out, len);
     out
 }
+
+/// A v3 file whose table names "alpha" at id 7, then announces `name`
+/// with `schema` at id 7 in band; one event on each side.
+pub fn synthetic_elog_v3_reannounced(start: u64, name: &str, schema: [u8; 16]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.event(7, 0, start + 1, 0x5000, 100, 300, &[0u8; 4]);
+    v4_info(&mut w, 7, name, schema, start + 2);
+    w.event(7, 0, start + 3, 0x5000, 100, 300, &[0u8; 4]);
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ELOG");
+    out.extend_from_slice(&3u32.to_le_bytes());
+    out.extend_from_slice(&start.to_le_bytes());
+    out.extend_from_slice(&(START_UTC_US + start - CAPTURE_START).to_le_bytes());
+    out.extend_from_slice(&w.count.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&7u16.to_le_bytes());
+    out.extend_from_slice(&cstr("alpha", 32));
+    out.extend_from_slice(&[0u8; 16]);
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&w.events);
+    out
+}
