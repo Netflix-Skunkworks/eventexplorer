@@ -165,15 +165,18 @@ pub fn cmd_generic(
     capture_start: u64,
     provider: Option<&str>,
 ) {
-    let name = |id: u16| {
-        providers
-            .iter()
-            .find(|p| p.id == id)
+    // A recycled id names the latest provider whose span covers `ts`.
+    let name = |id: u16, ts: u64| {
+        let with_id = || providers.iter().filter(move |p| p.id == id);
+        with_id()
+            .filter(|p| p.first_ts.is_some_and(|f| f <= ts) && p.last_ts.is_some_and(|l| ts <= l))
+            .max_by_key(|p| p.first_ts)
+            .or_else(|| with_id().next())
             .map_or("?", |p| p.name.as_str())
     };
     let mut n = 0usize;
     for e in events {
-        let pname = name(e.provider_id);
+        let pname = name(e.provider_id, e.ts);
         if provider.is_some_and(|f| !pname.eq_ignore_ascii_case(f)) {
             continue;
         }

@@ -3453,13 +3453,11 @@ pub fn synthetic_elog_v4_announced(
     out
 }
 
-/// A v4 file whose "probe" provider is announced with a decode blob and
-/// logs one event, then is re-announced under the same id and name with
-/// another schema id and no blob, and logs two more. Returns the bytes.
-pub fn synthetic_elog_v4_recycled_same_name() -> Vec<u8> {
-    const PID: u16 = 7;
+/// Announces `name` as provider `pid` at `ts`, with a decode blob that
+/// defines event 100 as `PING`.
+fn v4_ping_provider(w: &mut Writer, pid: u16, name: &str, ts: u64) {
     let blob = build_edb1(
-        "probe",
+        name,
         &[EdbStruct {
             name: "PING",
             fields: vec![EdbField::scalar("v", EDB_TYPE_U32, 0)],
@@ -3472,23 +3470,48 @@ pub fn synthetic_elog_v4_recycled_same_name() -> Vec<u8> {
         }],
     );
     let sid = edb_schema_id(&blob);
-    let mut w = Writer::new();
-    v4_info(&mut w, PID, "probe", sid, CAPTURE_START);
+    v4_info(w, pid, name, sid, ts);
     let mut v = sid.to_vec();
     v.extend_from_slice(&(blob.len() as u32).to_le_bytes());
     v.extend_from_slice(&blob);
-    w.event(PID, 0, CAPTURE_START, u64::MAX, EVT_PROVIDER_BLOB, 0, &v);
+    w.event(pid, 0, ts, u64::MAX, EVT_PROVIDER_BLOB, 0, &v);
+}
+
+/// A v4 file from `w`'s events, with a final `EVT_COUNTERS` and the tail.
+fn v4_file(w: &Writer) -> Vec<u8> {
+    let mut out = Vec::new();
+    v4_header(&mut out);
+    out.extend_from_slice(&w.events);
+    let len = v4_counters(&mut out, newest_ts(&w.events), &[0, 0, 0, 0, w.count]);
+    v4_tail(&mut out, len);
+    out
+}
+
+/// A v4 file whose "probe" provider is announced with a decode blob and
+/// logs one event, then is re-announced under the same id and name with
+/// another schema id and no blob, and logs two more.
+pub fn synthetic_elog_v4_recycled_same_name() -> Vec<u8> {
+    const PID: u16 = 7;
+    let mut w = Writer::new();
+    v4_ping_provider(&mut w, PID, "probe", CAPTURE_START);
     w.event(PID, 0, CAPTURE_START + 1, 0x5000, 100, 300, &[0u8; 4]);
     v4_info(&mut w, PID, "probe", [0xAB; 16], CAPTURE_START + 2);
     for i in 0..2 {
         w.event(PID, 0, CAPTURE_START + 3 + i, 0x5000, 100, 300, &[0u8; 4]);
     }
-    let mut out = Vec::new();
-    v4_header(&mut out);
-    out.extend_from_slice(&w.events);
-    let len = v4_counters(&mut out, newest_ts(&w.events), &[0, 0, 0, 0, 3]);
-    v4_tail(&mut out, len);
-    out
+    v4_file(&w)
+}
+
+/// A v4 file where provider id 7 is "alpha", then is recycled as "beta";
+/// each logs one schema-decoded `PING`.
+pub fn synthetic_elog_v4_recycled_generic() -> Vec<u8> {
+    const PID: u16 = 7;
+    let mut w = Writer::new();
+    v4_ping_provider(&mut w, PID, "alpha", CAPTURE_START);
+    w.event(PID, 0, CAPTURE_START + 1, 0x5000, 100, 300, &[0u8; 4]);
+    v4_ping_provider(&mut w, PID, "beta", CAPTURE_START + 2);
+    w.event(PID, 0, CAPTURE_START + 3, 0x5000, 100, 300, &[0u8; 4]);
+    v4_file(&w)
 }
 
 pub const ELSR_SEG_START: u8 = 1;

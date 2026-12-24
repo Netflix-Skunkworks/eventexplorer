@@ -23,8 +23,9 @@ use event_explorer::elog_parser::*;
 use support::{
     rebuild_elsr_segments, synthetic_elog_cpu_only_split_schema, synthetic_elog_v3,
     synthetic_elog_v4, synthetic_elog_v4_announced, synthetic_elog_v4_cpu_only_split_schema,
-    synthetic_elog_v4_late_provider, synthetic_elog_v4_recycled_provider_id,
-    synthetic_elog_v4_recycled_same_name, synthetic_elog_v4_stream, write_temp_elog, CAPTURE_START,
+    synthetic_elog_v4_late_provider, synthetic_elog_v4_recycled_generic,
+    synthetic_elog_v4_recycled_provider_id, synthetic_elog_v4_recycled_same_name,
+    synthetic_elog_v4_stream, write_temp_elog, CAPTURE_START,
 };
 
 fn parse(bytes: &[u8]) -> ParsedCapture {
@@ -228,6 +229,21 @@ fn v4_same_name_reannounced_with_another_schema_drops_the_old_one() {
     let v4 = parse(&synthetic_elog_v4_recycled_same_name());
     assert_eq!(v4.10.generic_events.len(), 1);
     assert_eq!(v4.8.skipped_other_providers, 2);
+}
+
+#[test]
+fn generic_events_name_the_provider_that_held_a_recycled_id() {
+    let out = run_cli(
+        "v4_recycled_generic.elog",
+        &synthetic_elog_v4_recycled_generic(),
+        &["generic"],
+    );
+    let pnames: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("PING"))
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(pnames, ["alpha", "beta"], "{out}");
 }
 
 #[test]
