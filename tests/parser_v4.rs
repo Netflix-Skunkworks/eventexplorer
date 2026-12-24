@@ -917,3 +917,64 @@ fn unknown_version_is_rejected() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("version 5"), "{stderr}");
 }
+
+#[test]
+fn quiet_v4_file_starts_at_its_header() {
+    // Three early events and a 70 s gap look like drained backlog.
+    let t = CAPTURE_START;
+    let c = parse(&synthetic_elog_v4_ops(
+        7,
+        &[
+            Announce("alpha", t),
+            Ping(t + 1),
+            Ping(t + 2),
+            Ping(t + 3),
+            Ping(t + 70_000_000),
+            Ping(t + 300_000_000),
+        ],
+        &[],
+    ));
+    assert_eq!(c.8.capture_start, t);
+    assert_eq!(c.8.backlog_events, 0);
+}
+
+#[test]
+fn merged_quiet_session_file_keeps_the_earliest_origin() {
+    let t = CAPTURE_START;
+    let paths = merged_paths(
+        "v4_quiet_origin",
+        &[
+            synthetic_elog_v4_ops(
+                7,
+                &[
+                    Announce("alpha", t),
+                    Ping(t + 1),
+                    Ping(t + 2),
+                    Ping(t + 3),
+                    Ping(t + 70_000_000),
+                    Ping(t + 300_000_000),
+                ],
+                &[],
+            ),
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 50)], &[]),
+        ],
+    );
+    let fi = parse_elogs(&paths).expect("merge session files").8;
+    assert_eq!(fi.capture_start, t);
+    assert!(fi.sources.iter().all(|s| s.capture_start == t));
+}
+
+#[test]
+fn merged_origin_is_the_earliest_event_before_a_header() {
+    // The second file's first event predates its own header.
+    let t = CAPTURE_START;
+    let paths = merged_paths(
+        "v4_early_event_origin",
+        &[
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t + 20), Ping(t + 30)], &[]),
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t + 10), Ping(t + 5)], &[]),
+        ],
+    );
+    let fi = parse_elogs(&paths).expect("merge session files").8;
+    assert_eq!(fi.capture_start, t + 5);
+}

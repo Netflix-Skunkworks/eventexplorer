@@ -86,6 +86,7 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
     // while the event streams are plainly an hour apart.
     captures.sort_by_key(|c| capture_origin(&c.9, &c.8));
     check_one_clock_domain(&captures)?;
+    let origin = capture_origin(&captures[0].9, &captures[0].8);
 
     let drops = total_drop_counters(&captures);
     let providers = merge_provider_tables(&mut captures)?;
@@ -94,6 +95,7 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
         merge_into(&mut merged, capture);
     }
     merged.9 = providers;
+    merged.8.capture_start = merged.8.capture_start.min(origin);
     [
         merged.8.dropped,
         merged.8.user_dropped_full,
@@ -1007,7 +1009,8 @@ fn merge_schema(dst: &mut SchemaCapture, src: SchemaCapture) {
 }
 
 /// `dst` is the earlier capture, so it already holds the merged
-/// timeline's origin (and the backlog trim that produced it); the later
+/// timeline's origin (and any backlog trim that produced it), which
+/// [`merge_captures`] lowers to the earliest file's origin; the later
 /// file extends the span and contributes its totals. The drop counters
 /// are cumulative, so [`merge_captures`] totals them across all files.
 fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {

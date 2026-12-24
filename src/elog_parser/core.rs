@@ -2254,8 +2254,12 @@ fn parse_elog_from(
         split_schema,
     );
 
-    let (effective_start, backlog_events) =
-        effective_capture_start(capture_start, &ts_probe, total_events);
+    // A v4 header's capture_start is the file's own start.
+    let (effective_start, backlog_events) = if is_v4 {
+        (capture_start, 0)
+    } else {
+        effective_capture_start(capture_start, &ts_probe, total_events)
+    };
 
     if is_v4 {
         if let Some(c) = tail_counters.or(last_counters) {
