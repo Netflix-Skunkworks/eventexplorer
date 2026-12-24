@@ -699,17 +699,10 @@ fn parse_elog_from(
                     let mut sid = [0u8; SCHEMA_ID_LEN];
                     sid.copy_from_slice(&payload[34..34 + SCHEMA_ID_LEN]);
                     let kind = provider_kind_for_name(&name);
-                    // A recycled id under a new name is a new provider.
+                    // A recycled id under a new name or schema is a new provider.
+                    let same_schema = provider_schema_id.get(&pid).is_none_or(|old| *old == sid);
                     let idx = match provider_kind.get(&pid) {
-                        Some((_, idx)) if providers[*idx].name == name => {
-                            // The same name can come back with another schema.
-                            if provider_schema_id.get(&pid).is_some_and(|old| *old != sid) {
-                                provider_schema_id.remove(&pid);
-                                schema_by_provider_id.remove(&pid);
-                                divergent.remove(&pid);
-                            }
-                            *idx
-                        }
+                        Some((_, idx)) if providers[*idx].name == name && same_schema => *idx,
                         known => {
                             if known.is_some() {
                                 provider_schema_id.remove(&pid);

@@ -225,10 +225,20 @@ fn v4_recycled_provider_id_starts_a_new_provider() {
 }
 
 #[test]
-fn v4_same_name_reannounced_with_another_schema_drops_the_old_one() {
+fn v4_same_name_reannounced_with_another_schema_starts_a_new_provider() {
     let v4 = parse(&synthetic_elog_v4_recycled_same_name());
     assert_eq!(v4.10.generic_events.len(), 1);
     assert_eq!(v4.8.skipped_other_providers, 2);
+    let entries: Vec<(u64, Option<&str>)> =
+        v4.9.iter()
+            .filter(|p| p.id == 7)
+            .map(|p| (p.event_count, p.schema_name.as_deref()))
+            .collect();
+    assert_eq!(entries, [(1, Some("probe")), (2, None)]);
+    assert_eq!(
+        provider_event_names(&v4.9, 7),
+        [("probe", vec!["PROBE_PING"]), ("probe", vec!["id_100"])]
+    );
 }
 
 #[test]
