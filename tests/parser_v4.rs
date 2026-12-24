@@ -374,6 +374,12 @@ fn v4_cli_prints_counters_and_sizes() {
     }
     assert!(v4.contains("COUNTERS"), "{v4}");
     assert!(v4.contains("PROVIDER_INFO"), "{v4}");
+    assert!(
+        v4.lines()
+            .any(|l| l.trim_start().starts_with("tail:            8 B")),
+        "{v4}"
+    );
+    assert!(!v3.contains("tail:"), "{v3}");
 }
 
 #[test]

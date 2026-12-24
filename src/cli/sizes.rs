@@ -136,12 +136,13 @@ fn scan_legacy_tables(
 }
 
 /// One file's contribution to the size table. Returns the byte offset
-/// where event records start (i.e. the header's total size).
+/// where event records start (i.e. the header's total size) and the size
+/// of the v4 tail.
 fn scan_file(
     data: &[u8],
     rows: &mut FxHashMap<SizeKey, SizeRow>,
     structs: &mut FxHashMap<SizeKey, (DecodeEvent, DecodeStruct, Vec<String>)>,
-) -> Result<usize> {
+) -> Result<(usize, usize)> {
     if data.len() < FILE_HDR_SIZE_V4 || &data[0..4] != b"ELOG" {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -350,7 +351,13 @@ fn scan_file(
         }
         walk += ev_len;
     }
-    Ok(header_bytes)
+    let tail_bytes =
+        if version == 4 && walk + FILE_TAIL_SIZE == data.len() && data.ends_with(FILE_TAIL_MAGIC) {
+            FILE_TAIL_SIZE
+        } else {
+            0
+        };
+    Ok((header_bytes, tail_bytes))
 }
 
 /// On-disk size breakdown by (provider, event): which record shapes
@@ -369,6 +376,7 @@ pub fn cmd_sizes(files: &[String], args: &[String]) {
         FxHashMap::default();
     let mut total_file_bytes: u64 = 0;
     let mut total_header_bytes: u64 = 0;
+    let mut total_tail_bytes: u64 = 0;
     for path in files {
         let parts = match open_captures(path, None) {
             Ok(parts) => parts,
@@ -380,7 +388,10 @@ pub fn cmd_sizes(files: &[String], args: &[String]) {
         for (_, data) in parts {
             total_file_bytes += data.len() as u64;
             match scan_file(&data, &mut rows, &mut structs) {
-                Ok(hb) => total_header_bytes += hb as u64,
+                Ok((hb, tb)) => {
+                    total_header_bytes += hb as u64;
+                    total_tail_bytes += tb as u64;
+                }
                 Err(e) => {
                     eprintln!("Error scanning {path}: {e}");
                     process::exit(1);
@@ -417,6 +428,13 @@ pub fn cmd_sizes(files: &[String], args: &[String]) {
         event_count * EVENT_HDR_SIZE as u64 * 100 / event_bytes.max(1),
         EVENT_HDR_SIZE
     );
+    if total_tail_bytes > 0 {
+        println!(
+            "  tail:            {} ({:.1}%)",
+            fmt_bytes(total_tail_bytes),
+            total_tail_bytes as f64 / total_file_bytes.max(1) as f64 * 100.0
+        );
+    }
     println!();
     println!(
         "{:<12} {:<26} {:<8} {:<22} {:>12} {:>12} {:>7} {:>6} {:>6}",
