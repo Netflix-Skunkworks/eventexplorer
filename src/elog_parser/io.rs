@@ -203,7 +203,7 @@ impl GzipMember<&[u8]> {
 }
 
 /// How far a multi-member gzip walk has got. A member whose inflated
-/// bytes start with an ELOG v1–v3 header opens another capture; every
+/// bytes start with an ELOG v1–v4 header opens another capture; every
 /// other member appends to the capture already open, which is how a
 /// parallel gzip stores one file.
 #[derive(Default)]
@@ -217,7 +217,7 @@ fn looks_like_elog(prefix: &[u8]) -> bool {
         return false;
     }
     let version = u32::from_le_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]);
-    (1..=3).contains(&version)
+    (1..=4).contains(&version)
 }
 
 fn gzip_member_name(header: Option<&flate2::GzHeader>) -> Option<String> {
@@ -1021,6 +1021,30 @@ mod tests {
         out
     }
 
+    /// A v4 capture: 24-byte header, one `EVT_COUNTERS` carrying
+    /// `event_count`, and the `ELGE` tail.
+    fn tiny_elog_v4(capture_start: u64, event_count: u64) -> Vec<u8> {
+        let start_utc = 1_700_000_000_000_000u64 + capture_start;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ELOG");
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&capture_start.to_le_bytes());
+        out.extend_from_slice(&start_utc.to_le_bytes());
+        let len = (EVENT_HDR_SIZE + 5 * 8) as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&[0u8; 6]);
+        out.extend_from_slice(&capture_start.to_le_bytes());
+        out.extend_from_slice(&u64::MAX.to_le_bytes());
+        out.extend_from_slice(&EVT_COUNTERS.to_le_bytes());
+        out.extend_from_slice(&0i32.to_le_bytes());
+        for c in [0, 0, 0, 0, event_count] {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out.extend_from_slice(&u32::from(len).to_le_bytes());
+        out.extend_from_slice(b"ELGE");
+        out
+    }
+
     fn gz_named(name: &str, bytes: &[u8]) -> Vec<u8> {
         let mut enc = flate2::GzBuilder::new()
             .filename(name)
@@ -1093,5 +1117,39 @@ mod tests {
         let cap = parse_elog_bytes_with_progress(&gz, &progress).unwrap();
         assert_eq!(cap.8.event_count, 4);
         assert!(cap.8.sources.is_empty());
+    }
+
+    #[test]
+    fn concatenated_v4_gzip_members_merge() {
+        let mut gz = gz_named("a.elog", &tiny_elog_v4(1_000_000, 10));
+        gz.extend(gz_named("b.elog", &tiny_elog_v4(2_000_000, 20)));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bundle.elog.gz");
+        std::fs::write(&path, &gz).unwrap();
+        let cap = parse_elog(path.to_str().unwrap()).unwrap();
+        assert_eq!(cap.8.event_count, 30);
+        let names: Vec<&str> = cap.8.sources.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["a.elog", "b.elog"]);
+
+        let progress = LoadProgress::new();
+        let cap = parse_elog_bytes_with_progress(&gz, &progress).unwrap();
+        assert_eq!(cap.8.event_count, 30);
+        assert_eq!(cap.8.sources.len(), 2);
+    }
+
+    #[test]
+    fn v4_gzip_member_opens_a_new_capture() {
+        // The member walk the wasm loader (`decompress_gzip_yielding`) runs.
+        let mut gz = gz_raw(&tiny_elog_v4(1_000_000, 1));
+        gz.extend(gz_raw(&tiny_elog_v4(2_000_000, 2)));
+        let mut split = GzipSplit::default();
+        let mut rest = gz.as_slice();
+        let mut starts = Vec::new();
+        while let Some(mut member) = open_gzip_member(rest, &mut split).unwrap() {
+            starts.push((member.new_capture, member.capture_index));
+            std::io::copy(&mut member, &mut std::io::sink()).unwrap();
+            rest = member.into_inner();
+        }
+        assert_eq!(starts, [(true, 1), (true, 2)]);
     }
 }
