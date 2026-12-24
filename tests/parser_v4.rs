@@ -21,7 +21,8 @@ mod support;
 
 use event_explorer::elog_parser::*;
 use support::{
-    rebuild_elsr_segments, synthetic_elog_v3, synthetic_elog_v4, synthetic_elog_v4_late_provider,
+    rebuild_elsr_segments, synthetic_elog_cpu_only_split_schema, synthetic_elog_v3,
+    synthetic_elog_v4, synthetic_elog_v4_cpu_only_split_schema, synthetic_elog_v4_late_provider,
     synthetic_elog_v4_stream,
 };
 
@@ -157,6 +158,23 @@ fn v4_late_provider_is_announced_in_band() {
     ));
     assert_eq!(elog_event_count(&v4, "PROVIDER_INFO"), 2);
     assert_eq!(elog_event_count(&v4, "PROVIDER_BLOB"), 1);
+}
+
+#[test]
+fn v4_in_band_cpu_provider_detects_split_schema() {
+    let v4 = parse(&synthetic_elog_v4_cpu_only_split_schema(50));
+    let v1 = parse(&synthetic_elog_cpu_only_split_schema(50));
+    assert_eq!(v1.3.samples.len(), 50);
+    assert_eq!(v4.3.samples.len(), v1.3.samples.len());
+    assert!(v4.3.threads.is_empty());
+
+    let sizes = run_cli(
+        "v4_split_sizes.elog",
+        &synthetic_elog_v4_cpu_only_split_schema(50),
+        &["sizes"],
+    );
+    assert!(sizes.contains("CPU_SAMPLE"), "{sizes}");
+    assert!(!sizes.contains("THREAD_CREATE"), "{sizes}");
 }
 
 #[test]

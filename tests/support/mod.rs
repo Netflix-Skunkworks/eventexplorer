@@ -1234,20 +1234,7 @@ pub fn synthetic_elog() -> Vec<u8> {
 /// legacy THREAD_CREATE id; a parser that trusts provider presence alone
 /// would decode all of them as bogus threads instead of samples.
 pub fn synthetic_elog_cpu_only_split_schema(n_samples: u64) -> Vec<u8> {
-    let mut w = Writer::new();
-    for i in 0..n_samples {
-        let ts = CAPTURE_START + i * 20_000;
-        let frames = vec![KERNEL_BASE + 0x2090, KERNEL_BASE + 0x1040];
-        w.event(
-            CPU_PID,
-            0,
-            ts,
-            CPU0,
-            EVT_CPU_THREAD_CREATE, // numerically == split-schema SAMPLE id (1)
-            0,
-            &p_cpu_sample(100 + i as u32, 100, 0, 0, &frames),
-        );
-    }
+    let w = cpu_only_split_schema_events(n_samples);
 
     let mut out = Vec::new();
     out.extend_from_slice(b"ELOG");
@@ -1266,6 +1253,24 @@ pub fn synthetic_elog_cpu_only_split_schema(n_samples: u64) -> Vec<u8> {
 
     out.extend_from_slice(&w.events);
     out
+}
+
+fn cpu_only_split_schema_events(n_samples: u64) -> Writer {
+    let mut w = Writer::new();
+    for i in 0..n_samples {
+        let ts = CAPTURE_START + i * 20_000;
+        let frames = vec![KERNEL_BASE + 0x2090, KERNEL_BASE + 0x1040];
+        w.event(
+            CPU_PID,
+            0,
+            ts,
+            CPU0,
+            EVT_CPU_THREAD_CREATE, // numerically == split-schema SAMPLE id (1)
+            0,
+            &p_cpu_sample(100 + i as u32, 100, 0, 0, &frames),
+        );
+    }
+    w
 }
 
 // ---- process provider payload encoders (C natural alignment) -------------
@@ -3387,6 +3392,22 @@ pub fn synthetic_elog_v4_late_provider() -> (Vec<u8>, u64, u16) {
     let len = v4_counters(&mut out, newest_ts(&w.events), &[0, 0, 0, 0, 2]);
     v4_tail(&mut out, len);
     (out, late_session, late_pid)
+}
+
+/// [`synthetic_elog_cpu_only_split_schema`] as a v4 file with tail: the
+/// "cpu" provider is announced in-band, so only the header pre-pass can
+/// tell that its samples use the split-schema id.
+pub fn synthetic_elog_v4_cpu_only_split_schema(n_samples: u64) -> Vec<u8> {
+    let mut w = Writer::new();
+    v4_info(&mut w, CPU_PID, "cpu", [0u8; 16], CAPTURE_START);
+    let body = cpu_only_split_schema_events(n_samples);
+    let mut out = Vec::new();
+    v4_header(&mut out);
+    out.extend_from_slice(&w.events);
+    out.extend_from_slice(&body.events);
+    let len = v4_counters(&mut out, newest_ts(&body.events), &[0, 0, 0, 0, body.count]);
+    v4_tail(&mut out, len);
+    out
 }
 
 pub const ELSR_SEG_START: u8 = 1;
