@@ -677,6 +677,11 @@ pub enum EllaPayload {
     },
     NodeInfo {
         role: u8,
+        version: String,
+    },
+    /// The `ella` origin's build, on its global session.
+    ProcessInfo {
+        version: String,
     },
     NodeIdentity {
         relay_id: u32,

@@ -116,7 +116,10 @@ fn payload_detail(p: &EllaPayload) -> String {
         EllaPayload::InstanceAttach { instance_id, side } => {
             format!("instance={instance_id} side={}", ella_side_name(*side))
         }
-        EllaPayload::NodeInfo { role } => format!("role={}", ella_role_name(*role)),
+        EllaPayload::NodeInfo { role, version } => {
+            format!("role={} version={version}", ella_role_name(*role))
+        }
+        EllaPayload::ProcessInfo { version } => format!("version={version}"),
         EllaPayload::NodeIdentity { relay_id } => format!("relay_id={relay_id}"),
         EllaPayload::RingRegistry {
             max_rings,
@@ -975,7 +978,7 @@ pub fn cmd_ella_events(prof: &EllaProfile, capture_start: u64, session: Option<u
             t,
             prof.node_cli_prefix(e.provider_id),
             ella_wire_session(e.session_id),
-            ella_relay_event_name(e.event_id),
+            ella_event_name(e),
             detail
         );
     }

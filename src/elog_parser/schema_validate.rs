@@ -1517,11 +1517,17 @@ pub fn ella_origin_is_moved(event_id: u32) -> bool {
 }
 
 pub fn ella_origin_has_hardcoded_decoder(event_id: u32) -> bool {
-    matches!(event_id, EVT_ELLA_SESSION_CREATE | EVT_ELLA_SESSION_DESTROY)
-        || ella_origin_is_moved(event_id)
+    matches!(
+        event_id,
+        EVT_ELLA_PROCESS_INFO | EVT_ELLA_SESSION_CREATE | EVT_ELLA_SESSION_DESTROY
+    ) || ella_origin_is_moved(event_id)
 }
 
 static ELLA_ORIGIN_SESSION_EXPECTED: &[ExpectedEvent] = &[
+    ExpectedEvent {
+        event_id: EVT_ELLA_PROCESS_INFO,
+        fields: &[ExpectedField::text("version", 0)],
+    },
     ExpectedEvent {
         event_id: EVT_ELLA_SESSION_CREATE,
         fields: &[
@@ -1561,7 +1567,10 @@ pub static ELLA_RELAY_EXPECTED: &[ExpectedEvent] = &[
     },
     ExpectedEvent {
         event_id: EVT_ELLA_RELAY_NODE_INFO,
-        fields: &[ExpectedField::new("role", 0, 1)],
+        fields: &[
+            ExpectedField::new("role", 0, 1),
+            ExpectedField::optional_varlen("version", 1),
+        ],
     },
     ExpectedEvent {
         event_id: EVT_ELLA_RELAY_NODE_IDENTITY,

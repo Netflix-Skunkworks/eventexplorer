@@ -139,7 +139,7 @@ fn node_info_declares_the_role_over_the_attach_set() {
         assert!(ella
             .events
             .iter()
-            .any(|e| matches!(e.payload, EllaPayload::NodeInfo { role: r } if r == role)));
+            .any(|e| matches!(e.payload, EllaPayload::NodeInfo { role: r, .. } if r == role)));
     }
 }
 

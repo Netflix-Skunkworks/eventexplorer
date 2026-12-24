@@ -4159,6 +4159,7 @@ fn payload_instance_id(p: &EllaPayload) -> Option<u32> {
         EllaPayload::RelayError(d) => Some(d.instance_id),
         EllaPayload::SessionDestroy
         | EllaPayload::NodeInfo { .. }
+        | EllaPayload::ProcessInfo { .. }
         | EllaPayload::NodeIdentity { .. }
         | EllaPayload::RingRegistry { .. } => None,
     }
@@ -4168,7 +4169,10 @@ fn channel_event_detail(p: &EllaPayload) -> String {
     match p {
         EllaPayload::SessionCreate { version, .. } => format!("v{version}"),
         EllaPayload::SessionDestroy => String::new(),
-        EllaPayload::NodeInfo { role } => ella_role_name(*role).to_string(),
+        EllaPayload::NodeInfo { role, version } => format!("{} {version}", ella_role_name(*role))
+            .trim_end()
+            .to_string(),
+        EllaPayload::ProcessInfo { version } => version.clone(),
         EllaPayload::NodeIdentity { relay_id } => format!("relay id {relay_id}"),
         EllaPayload::RingRegistry {
             max_rings,
@@ -4500,7 +4504,7 @@ fn build_ella_channel_events_from(
             .unwrap_or_default();
         rows.push(EllaChannelEventRow {
             t,
-            name: ella_relay_event_name(e.event_id),
+            name: ella_event_name(e),
             instance_label,
             detail: channel_event_detail(&e.payload),
             is_join,
@@ -8066,6 +8070,7 @@ mod tests {
         match payload {
             EllaPayload::InstanceAttach { .. } => EVT_ELLA_RELAY_INSTANCE_ATTACH,
             EllaPayload::NodeInfo { .. } => EVT_ELLA_RELAY_NODE_INFO,
+            EllaPayload::ProcessInfo { .. } => EVT_ELLA_PROCESS_INFO,
             EllaPayload::NodeIdentity { .. } => EVT_ELLA_RELAY_NODE_IDENTITY,
             EllaPayload::RingRegistry { .. } => EVT_ELLA_RELAY_RING_REGISTRY,
             EllaPayload::RingState(_) => EVT_ELLA_RELAY_RING_STATE,

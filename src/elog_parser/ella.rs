@@ -52,6 +52,7 @@ pub fn ingest_ella_relay(
         }
         EVT_ELLA_RELAY_NODE_INFO if r.typed() || size >= 1 => {
             let role = r.u8("role", 0);
+            let version = r.cstr("version", 1, 64);
             prof.roles.insert(provider_id, role);
             push_event(
                 prof,
@@ -61,7 +62,7 @@ pub fn ingest_ella_relay(
                 provider_id,
                 session_id,
                 event_id,
-                EllaPayload::NodeInfo { role },
+                EllaPayload::NodeInfo { role, version },
             );
             true
         }
@@ -1153,6 +1154,21 @@ pub fn ingest_ella_origin(
             true
         }
         EVT_ELLA_SESSION_DESTROY => true,
+        EVT_ELLA_PROCESS_INFO => {
+            push_event(
+                prof,
+                ts,
+                cpu,
+                tid,
+                provider_id,
+                session_id,
+                event_id,
+                EllaPayload::ProcessInfo {
+                    version: r.cstr("version", 0, 64),
+                },
+            );
+            true
+        }
         _ if ella_origin_is_moved(event_id) => {
             let (target_provider, target_session) = origin_target(prof, provider_id, session_id);
             let ok = ingest_ella_relay(
@@ -1848,6 +1864,70 @@ mod tests {
             payload.len(),
             None,
         )
+    }
+
+    #[test]
+    fn node_info_version() {
+        let mut b = Vec::new();
+        put_u8(&mut b, ELLA_ROLE_RELAY);
+        put_cstr(&mut b, "build_1", 64);
+        assert_eq!(b.len(), 65);
+        let mut prof = EllaProfile::default();
+        assert!(ingest(&mut prof, 0, EVT_ELLA_RELAY_NODE_INFO, &b));
+        assert_eq!(prof.roles.get(&6), Some(&ELLA_ROLE_RELAY));
+        match &prof.events[0].payload {
+            EllaPayload::NodeInfo { role, version } => {
+                assert_eq!(*role, ELLA_ROLE_RELAY);
+                assert_eq!(version, "build_1");
+            }
+            p => panic!("{p:?}"),
+        }
+    }
+
+    #[test]
+    fn node_info_legacy_role_only() {
+        let mut prof = EllaProfile::default();
+        assert!(ingest(
+            &mut prof,
+            0,
+            EVT_ELLA_RELAY_NODE_INFO,
+            &[ELLA_ROLE_ORIGIN]
+        ));
+        match &prof.events[0].payload {
+            EllaPayload::NodeInfo { role, version } => {
+                assert_eq!(*role, ELLA_ROLE_ORIGIN);
+                assert!(version.is_empty());
+            }
+            p => panic!("{p:?}"),
+        }
+    }
+
+    #[test]
+    fn origin_process_info() {
+        let mut b = Vec::new();
+        put_cstr(&mut b, "build_2", 64);
+        let mut prof = EllaProfile::default();
+        assert!(ingest_ella_origin(
+            &mut prof,
+            1,
+            0,
+            0,
+            7,
+            ELLA_RELAY_GLOBAL_SESSION,
+            EVT_ELLA_PROCESS_INFO,
+            &b,
+            0,
+            b.len(),
+            None,
+        ));
+        assert!(prof.instances.is_empty());
+        let e = &prof.events[0];
+        assert_eq!(e.provider_id, 7);
+        assert_eq!(ella_event_name(e), "PROCESS_INFO");
+        match &e.payload {
+            EllaPayload::ProcessInfo { version } => assert_eq!(version, "build_2"),
+            p => panic!("{p:?}"),
+        }
     }
 
     #[test]

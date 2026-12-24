@@ -336,10 +336,19 @@ pub fn cpu_event_name(id: u32) -> &'static str {
 
 pub fn ella_origin_event_name(id: u32) -> &'static str {
     match id {
+        EVT_ELLA_PROCESS_INFO => "PROCESS_INFO",
         EVT_ELLA_SESSION_CREATE => "SESSION_CREATE",
         EVT_ELLA_SESSION_DESTROY => "SESSION_DESTROY",
         _ if ella_origin_has_hardcoded_decoder(id) => ella_relay_event_name(id),
         _ => "UNKNOWN",
+    }
+}
+
+/// Name of a decoded ELLA event; `ella` provider ids overlap `fanout`'s.
+pub fn ella_event_name(e: &EllaEvent) -> &'static str {
+    match e.payload {
+        EllaPayload::ProcessInfo { .. } => "PROCESS_INFO",
+        _ => ella_relay_event_name(e.event_id),
     }
 }
 
