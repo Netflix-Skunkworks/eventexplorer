@@ -352,7 +352,11 @@ fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<Vec<us
         let same_name = earlier
             .iter()
             .any(|p| p.id == provider.id && p.name == provider.name);
-        if let Some(other) = earlier.iter().find(|p| p.id == provider.id && !same_name) {
+        let unknown = |p: &Provider| p.name == format!("provider_{}", p.id);
+        if let Some(other) = earlier
+            .iter()
+            .find(|p| p.id == provider.id && !same_name && !unknown(p) && !unknown(&provider))
+        {
             return Err(invalid(format!(
                 "captures are not from the same elog run: provider id {} is {:?} in one file \
                  and {:?} in another. Open these files separately.",
@@ -1082,5 +1086,34 @@ mod tests {
         assert_eq!(dst.session_key(6, 4), ella_session_key(4, 2));
         let sids: Vec<u64> = dst.events.iter().map(|e| e.session_id >> 48).collect();
         assert_eq!(sids, [0, 1, 1, 2]);
+    }
+
+    fn provider(id: u16, name: &str) -> Provider {
+        Provider {
+            id,
+            name: name.to_string(),
+            event_count: 1,
+            first_ts: None,
+            last_ts: None,
+            session_count: 0,
+            byte_size: 0,
+            schema_name: None,
+            schema_event_count: 0,
+            schema_divergent_events: Vec::new(),
+            schema_new_fields: Vec::new(),
+            schema_id: None,
+            events: Vec::new(),
+        }
+    }
+
+    /// An unknown id's synthetic entry sits beside the provider another
+    /// file's table names at that id.
+    #[test]
+    fn unknown_pre_v4_id_beside_a_named_one() {
+        let mut dst = Vec::new();
+        merge_providers(&mut dst, vec![provider(1, "provider_1")]).unwrap();
+        let map = merge_providers(&mut dst, vec![provider(1, "tcp")]).unwrap();
+        assert_eq!(map, [1]);
+        assert!(merge_providers(&mut dst, vec![provider(1, "udp")]).is_err());
     }
 }

@@ -513,6 +513,28 @@ fn merged_v3_reschema_keeps_one_entry_per_schema() {
 }
 
 #[test]
+fn merged_elog_bookkeeping_keeps_one_entry() {
+    // Only the first file has events from an unannounced id.
+    let t = CAPTURE_START;
+    let paths = merged_paths(
+        "v4_elog_row",
+        &[
+            synthetic_elog_v4_ops(7, &[Ping(t)], &[]),
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t + 10), Ping(t + 11)], &[]),
+        ],
+    );
+    let merged = parse_elogs(&paths).expect("merge v4 files");
+    let elog: Vec<u16> = merged
+        .9
+        .iter()
+        .filter(|p| p.name == "elog")
+        .map(|p| p.id)
+        .collect();
+    assert_eq!(elog.len(), 1);
+    assert!(merged.9.iter().any(|p| p.name == "provider_7" && p.id == 7));
+}
+
+#[test]
 fn merged_idle_holder_of_a_recycled_id_is_continued() {
     let t = CAPTURE_START;
     let got = merged_entries(

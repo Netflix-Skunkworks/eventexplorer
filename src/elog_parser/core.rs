@@ -2575,16 +2575,18 @@ fn fill_provider_events(
     provider.events.sort_by_key(|e| e.event_id);
 }
 
-fn unused_provider_id(providers: &[Provider]) -> u16 {
+/// `preferred` when no provider holds it, else the highest free id.
+fn unused_provider_id(providers: &[Provider], preferred: u16) -> u16 {
     let used: FxHashSet<u16> = providers.iter().map(|p| p.id).collect();
-    (0..=u16::MAX)
-        .rev()
+    std::iter::once(preferred)
+        .chain((0..=u16::MAX).rev())
         .find(|id| !used.contains(id))
         .unwrap_or(0)
 }
 
 fn push_synthetic_provider(
     providers: &mut Vec<Provider>,
+    id: u16,
     name: String,
     kind: ProviderKind,
     acc: ProviderEventAcc,
@@ -2593,7 +2595,7 @@ fn push_synthetic_provider(
     if acc.rows.is_empty() {
         return;
     }
-    let id = unused_provider_id(providers);
+    let id = unused_provider_id(providers, id);
     let mut provider = Provider {
         id,
         name,
@@ -2636,9 +2638,12 @@ fn attach_event_stats(
     }
     let mut unknown: Vec<(u16, ProviderEventAcc)> = unknown_events.into_iter().collect();
     unknown.sort_by_key(|(id, _)| *id);
+    // Unknown ids keep their raw id and `elog` takes `u16::MAX`, so every
+    // file of a merged set agrees on them.
     for (id, acc) in unknown {
         push_synthetic_provider(
             providers,
+            id,
             format!("provider_{id}"),
             ProviderKind::Other,
             acc,
@@ -2647,6 +2652,7 @@ fn attach_event_stats(
     }
     push_synthetic_provider(
         providers,
+        u16::MAX,
         ELOG_PROVIDER_NAME.to_string(),
         ProviderKind::Other,
         elog_events,
@@ -2963,6 +2969,19 @@ mod tests {
         let unknown = provider_named(&cap.9, "provider_99");
         assert_eq!(unknown.events[0].name, "id_7");
         assert_eq!(unknown.events[0].bytes, 36);
+
+        // Synthetic ids match across files whether or not a file saw
+        // unknown-id events.
+        let a = parse_elog_core(&bytes, None).unwrap();
+        let b =
+            parse_elog_core(&census_elog(&[(0, EVT_PROVIDER_INFO, 3_000_000, 0)]), None).unwrap();
+        assert_eq!(
+            provider_named(&a.9, "elog").id,
+            provider_named(&b.9, "elog").id
+        );
+        assert_eq!(provider_named(&a.9, "provider_99").id, 99);
+        let merged = merge_captures(vec![a, b]).unwrap();
+        assert_eq!(merged.9.iter().filter(|p| p.name == "elog").count(), 1);
 
         let a = parse_elog_core(&census_elog(&[(1, EVT_RTT, 1_000_000, 8)]), None).unwrap();
         let b = parse_elog_core(&census_elog(&[(1, EVT_RTT, 3_000_000, 24)]), None).unwrap();
