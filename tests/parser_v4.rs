@@ -24,7 +24,7 @@ use support::{
     rebuild_elsr_segments, synthetic_elog_cpu_only_split_schema, synthetic_elog_v3,
     synthetic_elog_v4, synthetic_elog_v4_announced, synthetic_elog_v4_cpu_only_split_schema,
     synthetic_elog_v4_late_provider, synthetic_elog_v4_recycled_provider_id,
-    synthetic_elog_v4_stream, write_temp_elog, CAPTURE_START,
+    synthetic_elog_v4_recycled_same_name, synthetic_elog_v4_stream, write_temp_elog, CAPTURE_START,
 };
 
 fn parse(bytes: &[u8]) -> ParsedCapture {
@@ -221,6 +221,13 @@ fn v4_recycled_provider_id_starts_a_new_provider() {
         .map(|p| (p.name.as_str(), p.event_count))
         .collect();
     assert_eq!(counts, [("tcp", 2), ("renamed", 4)]);
+}
+
+#[test]
+fn v4_same_name_reannounced_with_another_schema_drops_the_old_one() {
+    let v4 = parse(&synthetic_elog_v4_recycled_same_name());
+    assert_eq!(v4.10.generic_events.len(), 1);
+    assert_eq!(v4.8.skipped_other_providers, 2);
 }
 
 #[test]

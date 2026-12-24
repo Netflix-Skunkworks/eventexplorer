@@ -701,7 +701,15 @@ fn parse_elog_from(
                     let kind = provider_kind_for_name(&name);
                     // A recycled id under a new name is a new provider.
                     let idx = match provider_kind.get(&pid) {
-                        Some((_, idx)) if providers[*idx].name == name => *idx,
+                        Some((_, idx)) if providers[*idx].name == name => {
+                            // The same name can come back with another schema.
+                            if provider_schema_id.get(&pid).is_some_and(|old| *old != sid) {
+                                provider_schema_id.remove(&pid);
+                                schema_by_provider_id.remove(&pid);
+                                divergent.remove(&pid);
+                            }
+                            *idx
+                        }
                         known => {
                             if known.is_some() {
                                 provider_schema_id.remove(&pid);

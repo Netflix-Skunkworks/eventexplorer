@@ -3453,6 +3453,44 @@ pub fn synthetic_elog_v4_announced(
     out
 }
 
+/// A v4 file whose "probe" provider is announced with a decode blob and
+/// logs one event, then is re-announced under the same id and name with
+/// another schema id and no blob, and logs two more. Returns the bytes.
+pub fn synthetic_elog_v4_recycled_same_name() -> Vec<u8> {
+    const PID: u16 = 7;
+    let blob = build_edb1(
+        "probe",
+        &[EdbStruct {
+            name: "PING",
+            fields: vec![EdbField::scalar("v", EDB_TYPE_U32, 0)],
+        }],
+        &[EdbEvent {
+            id: 100,
+            name: "PING",
+            struct_index: 1,
+            format: "",
+        }],
+    );
+    let sid = edb_schema_id(&blob);
+    let mut w = Writer::new();
+    v4_info(&mut w, PID, "probe", sid, CAPTURE_START);
+    let mut v = sid.to_vec();
+    v.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+    v.extend_from_slice(&blob);
+    w.event(PID, 0, CAPTURE_START, u64::MAX, EVT_PROVIDER_BLOB, 0, &v);
+    w.event(PID, 0, CAPTURE_START + 1, 0x5000, 100, 300, &[0u8; 4]);
+    v4_info(&mut w, PID, "probe", [0xAB; 16], CAPTURE_START + 2);
+    for i in 0..2 {
+        w.event(PID, 0, CAPTURE_START + 3 + i, 0x5000, 100, 300, &[0u8; 4]);
+    }
+    let mut out = Vec::new();
+    v4_header(&mut out);
+    out.extend_from_slice(&w.events);
+    let len = v4_counters(&mut out, newest_ts(&w.events), &[0, 0, 0, 0, 3]);
+    v4_tail(&mut out, len);
+    out
+}
+
 pub const ELSR_SEG_START: u8 = 1;
 pub const ELSR_SEG_DATA: u8 = 2;
 pub const ELSR_SEG_END: u8 = 3;
