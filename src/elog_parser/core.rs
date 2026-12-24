@@ -2579,15 +2579,6 @@ fn fill_provider_events(
     provider.events.sort_by_key(|e| e.event_id);
 }
 
-/// `preferred` when no provider holds it, else the highest free id.
-fn unused_provider_id(providers: &[Provider], preferred: u16) -> u16 {
-    let used: FxHashSet<u16> = providers.iter().map(|p| p.id).collect();
-    std::iter::once(preferred)
-        .chain((0..=u16::MAX).rev())
-        .find(|id| !used.contains(id))
-        .unwrap_or(0)
-}
-
 fn push_synthetic_provider(
     providers: &mut Vec<Provider>,
     id: u16,
@@ -2599,7 +2590,6 @@ fn push_synthetic_provider(
     if acc.rows.is_empty() {
         return;
     }
-    let id = unused_provider_id(providers, id);
     let mut provider = Provider {
         id,
         name,
@@ -2642,8 +2632,9 @@ fn attach_event_stats(
     }
     let mut unknown: Vec<(u16, ProviderEventAcc)> = unknown_events.into_iter().collect();
     unknown.sort_by_key(|(id, _)| *id);
-    // Unknown ids keep their raw id and `elog` takes `u16::MAX`, so every
-    // file of a merged set agrees on them.
+    // Unknown ids keep their raw id, even one a provider in the table
+    // also holds, and `elog` takes `u16::MAX`, so every file of a merged
+    // set agrees on them. Entries are keyed by name as well as id.
     for (id, acc) in unknown {
         push_synthetic_provider(
             providers,

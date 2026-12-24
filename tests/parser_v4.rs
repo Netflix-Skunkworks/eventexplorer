@@ -535,6 +535,40 @@ fn merged_elog_bookkeeping_keeps_one_entry() {
 }
 
 #[test]
+fn unknown_id_later_announced_keeps_its_id_and_one_elog_entry() {
+    // Id 7 logs before any announcement, then is announced as alpha.
+    let t = CAPTURE_START;
+    let unknown_first =
+        synthetic_elog_v4_ops(7, &[Ping(t), Announce("alpha", t + 1), Ping(t + 2)], &[]);
+    let single = parse(&unknown_first);
+    let ids = |providers: &[Provider]| -> Vec<(String, u16, u64)> {
+        let mut v: Vec<_> = providers
+            .iter()
+            .map(|p| (p.name.clone(), p.id, p.event_count))
+            .filter(|(name, ..)| name != "elog")
+            .collect();
+        v.sort();
+        v
+    };
+    let elog_ids = |providers: &[Provider]| -> Vec<u16> {
+        providers.iter().filter(|p| p.name == "elog").map(|p| p.id).collect()
+    };
+    assert_eq!(ids(&single.9), [("alpha".into(), 7, 1), ("provider_7".into(), 7, 1)]);
+    assert_eq!(elog_ids(&single.9), [u16::MAX]);
+
+    let paths = merged_paths(
+        "v4_unknown_then_announced",
+        &[
+            unknown_first,
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t + 10), Ping(t + 11)], &[]),
+        ],
+    );
+    let merged = parse_elogs(&paths).expect("merge v4 files");
+    assert_eq!(ids(&merged.9), [("alpha".into(), 7, 2), ("provider_7".into(), 7, 1)]);
+    assert_eq!(elog_ids(&merged.9), [u16::MAX]);
+}
+
+#[test]
 fn merged_idle_holder_of_a_recycled_id_is_continued() {
     let t = CAPTURE_START;
     let got = merged_entries(
