@@ -185,12 +185,13 @@ pub fn cpu_sample_type_name(t: u8) -> &'static str {
 /// Pretty-print a `CPU_SAMPLE.flags` bitmask as a `+`-separated list
 /// (e.g. `"IDLE+INTR"`), or `"none"` when no bits are set.
 pub fn format_cpu_sample_flags(flags: u8) -> String {
-    let names: [(u8, &str); 5] = [
+    let names: [(u8, &str); 6] = [
         (CPU_SAMPLE_FLAG_USER_MODE, "USER"),
         (CPU_SAMPLE_FLAG_IDLE, "IDLE"),
         (CPU_SAMPLE_FLAG_INTR, "INTR"),
         (CPU_SAMPLE_FLAG_TRUNC, "TRUNC"),
         (CPU_SAMPLE_FLAG_FREQ_VALID, "FREQ_VALID"),
+        (CPU_SAMPLE_FLAG_USER_INFERRED, "USER_INFERRED"),
     ];
     let parts: Vec<&str> = names
         .iter()

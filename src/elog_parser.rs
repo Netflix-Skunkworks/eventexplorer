@@ -737,4 +737,89 @@ mod tests {
         assert_eq!(hit.name(), "tcp_input");
         assert!(matches!(hit, SymbolHit::Kernel { .. }));
     }
+
+    const ENTRY: u64 = 0xffff_ffff_8000_1000;
+    const SYS_READ: u64 = 0xffff_ffff_8000_2000;
+    const SYS_KEVENT: u64 = 0xffff_ffff_8000_3000;
+    const INTR: u64 = 0xffff_ffff_8000_4000;
+    const DEEP: u64 = 0xffff_ffff_8000_5000;
+
+    fn cpu_sample(ts: u64, tid: u32, frames: &[u64]) -> CpuStackSample {
+        CpuStackSample {
+            ts,
+            cpu: 0,
+            tid,
+            pid: 100,
+            sample_type: 1,
+            flags: 0,
+            freq_mhz: None,
+            frames: frames.to_vec(),
+        }
+    }
+
+    /// Full `read()` stacks of tid 7 through `ENTRY`, enough to qualify it.
+    fn read_stacks(ts0: u64) -> Vec<CpuStackSample> {
+        (0..6)
+            .map(|i| {
+                cpu_sample(
+                    ts0 + i * 1000,
+                    7,
+                    &[DEEP, SYS_READ, ENTRY, 0x40_1000, 0x40_2000],
+                )
+            })
+            .collect()
+    }
+
+    fn infer(mut samples: Vec<CpuStackSample>) -> CpuProfile {
+        samples.sort_by_key(|s| s.ts);
+        let mut p = CpuProfile {
+            samples,
+            ..Default::default()
+        };
+        p.infer_lost_user_stacks();
+        p
+    }
+
+    #[test]
+    fn lost_user_stack_borrows_same_thread_and_syscall() {
+        let mut samples = read_stacks(1_000_000);
+        samples.push(cpu_sample(500_000, 7, &[DEEP, SYS_READ, ENTRY]));
+        samples.push(cpu_sample(500_001, 8, &[DEEP, SYS_READ, ENTRY]));
+        samples.push(cpu_sample(500_002, 7, &[DEEP, SYS_KEVENT, ENTRY]));
+        samples.push(cpu_sample(90_000_000, 7, &[DEEP, SYS_READ, ENTRY]));
+        let p = infer(samples);
+        assert_eq!(
+            p.user_stack_inference,
+            UserStackInference {
+                lost: 4,
+                inferred: 1
+            }
+        );
+        let s = &p.samples[0];
+        assert_eq!(s.frames, vec![DEEP, SYS_READ, ENTRY, 0x40_1000, 0x40_2000]);
+        assert_ne!(s.flags & CPU_SAMPLE_FLAG_USER_INFERRED, 0);
+        // Other tid, other syscall, and beyond the gap stay kernel-only.
+        for s in &p.samples[1..3] {
+            assert_eq!(s.frames.len(), 3);
+        }
+        assert_eq!(p.samples.last().unwrap().frames.len(), 3);
+
+        let mut f = FlameFilter::new();
+        assert_eq!(f.frames(s).len(), 5);
+        f.inferred_user_stacks = false;
+        assert_eq!(f.frames(s), &[DEEP, SYS_READ, ENTRY]);
+    }
+
+    /// An interrupt entry's user leaf is wherever the thread was, so it
+    /// never qualifies.
+    #[test]
+    fn interrupt_entry_is_not_a_syscall_entry() {
+        let mut samples: Vec<CpuStackSample> = (0..6)
+            .map(|i| cpu_sample(i * 1000, 7, &[DEEP, INTR, ENTRY + 0x10, 0x40_1000 + i * 8]))
+            .collect();
+        samples.push(cpu_sample(2500, 7, &[DEEP, INTR, ENTRY + 0x10]));
+        let p = infer(samples);
+        assert_eq!(p.user_stack_inference, UserStackInference::default());
+        assert!(p.samples.iter().all(|s| s.flags == 0));
+    }
 }

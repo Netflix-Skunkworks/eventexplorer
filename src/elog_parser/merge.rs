@@ -394,6 +394,7 @@ fn merge_cpu(dst: &mut CpuProfile, src: CpuProfile) {
         source_files,
         source_lines,
         overflow_dropped,
+        user_stack_inference,
     } = src;
 
     append_by_ts(&mut dst.samples, samples, |s| s.ts);
@@ -448,6 +449,8 @@ fn merge_cpu(dst: &mut CpuProfile, src: CpuProfile) {
         entries.sort_unstable_by_key(|t| t.ts);
     }
     dst.overflow_dropped += overflow_dropped;
+    dst.user_stack_inference.lost += user_stack_inference.lost;
+    dst.user_stack_inference.inferred += user_stack_inference.inferred;
     dst.sample_rates =
         detect_sample_rates(&dst.samples, dst.kernel.as_ref().map(|k| k.sample_hz()));
 }

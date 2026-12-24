@@ -69,6 +69,10 @@ pub struct FlameFilter {
     /// units of [`FREQ_WEIGHT_UNIT`], matching the CPU plot's "Scale by
     /// CPU frequency". `None` counts one per sample.
     pub freq_ref_mhz: Option<u16>,
+    /// Keep the user frames [`CpuProfile::infer_lost_user_stacks`]
+    /// borrowed ([`CPU_SAMPLE_FLAG_USER_INFERRED`]). When false those
+    /// samples show their kernel frames alone, as captured.
+    pub inferred_user_stacks: bool,
 }
 
 /// Count of one full-speed sample in a frequency-weighted tree.
@@ -120,7 +124,22 @@ impl FlameFilter {
             exclude_stacks: Vec::new(),
             skip_idle: false,
             freq_ref_mhz: None,
+            inferred_user_stacks: true,
         }
+    }
+
+    /// `s.frames`, minus inferred user frames unless
+    /// [`Self::inferred_user_stacks`] is set.
+    pub fn frames<'a>(&self, s: &'a CpuStackSample) -> &'a [u64] {
+        if self.inferred_user_stacks || (s.flags & CPU_SAMPLE_FLAG_USER_INFERRED) == 0 {
+            return &s.frames;
+        }
+        let k = s
+            .frames
+            .iter()
+            .position(|&pc| !flame_pc_is_kernel(pc))
+            .unwrap_or(s.frames.len());
+        &s.frames[..k]
     }
 
     /// Tree count of one full-speed sample under this filter.
@@ -156,7 +175,7 @@ impl FlameFilter {
         if !self.cpus.is_empty() && !self.cpus.contains(&s.cpu) {
             return false;
         }
-        let owner = profile.sample_owner_pid(s.tid, s.pid, s.ts, &s.frames);
+        let owner = profile.sample_owner_pid(s.tid, s.pid, s.ts, self.frames(s));
         if !self.pids.is_empty() && !self.pids.contains(&owner) {
             return false;
         }
@@ -720,7 +739,7 @@ pub(crate) fn filtered_sample_indices(profile: &CpuProfile, filter: &FlameFilter
         }
         if stack_filters_on {
             frame_keys.clear();
-            for &addr in sample.frames.iter().rev() {
+            for &addr in filter.frames(sample).iter().rev() {
                 frame_keys.push(frame_key(
                     profile,
                     addr,
@@ -787,7 +806,7 @@ pub fn samples_on_symbol_path(
             continue;
         }
         frame_keys.clear();
-        for &addr in sample.frames.iter().rev() {
+        for &addr in filter.frames(sample).iter().rev() {
             frame_keys.push(frame_key(
                 profile,
                 addr,
@@ -948,8 +967,9 @@ pub fn build_flame_tree_filtered(
         // Walk root-most → leaf-most. `frames` is leaf-first on the
         // wire, so iterate in reverse.
         frame_keys.clear();
-        let owner = profile.sample_owner_pid(s.tid, s.pid, s.ts, &s.frames);
-        for &addr in s.frames.iter().rev() {
+        let frames = filter.frames(s);
+        let owner = profile.sample_owner_pid(s.tid, s.pid, s.ts, frames);
+        for &addr in frames.iter().rev() {
             frame_keys.push(frame_key(
                 profile,
                 addr,
@@ -1023,11 +1043,11 @@ pub fn build_flame_tree_filtered(
         } else {
             &mut root
         };
-        if s.frames.is_empty() {
+        if frames.is_empty() {
             node.self_count += w;
             continue;
         }
-        let nframes = s.frames.len();
+        let nframes = frames.len();
         for (i, &(key, key_pid, overlay_pc)) in frame_keys.iter().enumerate() {
             node = node.child_mut(key, key_pid);
             node.total_count += w;

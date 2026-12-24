@@ -610,6 +610,10 @@ pub const CPU_SAMPLE_FLAG_TRUNC: u8 = 0x08;
 /// (derived kernel-side from APERF/MPERF). Unset on captures predating
 /// this field and on hardware without a working APERF/MPERF pair.
 pub const CPU_SAMPLE_FLAG_FREQ_VALID: u8 = 0x10;
+/// Parser-only bit (the kernel never sets it): the user frames of this
+/// in-kernel sample were borrowed from another sample of the same thread
+/// and syscall ([`CpuProfile::infer_lost_user_stacks`](super::CpuProfile::infer_lost_user_stacks)).
+pub const CPU_SAMPLE_FLAG_USER_INFERRED: u8 = 0x80;
 
 /// `CPU_SAMPLE.sample_type` enum (ENUM sample_type in the schema).
 pub const CPU_SAMPLE_TYPE_STATCLOCK: u8 = 0;

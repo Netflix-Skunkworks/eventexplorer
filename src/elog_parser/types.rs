@@ -2667,6 +2667,45 @@ pub struct CpuProfile {
     /// zero — the kernel reserves the event but the v1 sampler does
     /// not emit it. Surfaced for future use.
     pub overflow_dropped: u64,
+    /// Result of [`Self::infer_lost_user_stacks`].
+    pub user_stack_inference: UserStackInference,
+}
+
+/// Counts from [`CpuProfile::infer_lost_user_stacks`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UserStackInference {
+    /// In-kernel samples that were missing their user frames.
+    pub lost: u64,
+    /// Of those, samples that got user frames from a matching sample.
+    pub inferred: u64,
+}
+
+/// Largest gap between a sample and the sample it borrows user frames
+/// from in [`CpuProfile::infer_lost_user_stacks`].
+pub const USER_STACK_INFER_MAX_GAP_US: u64 = 60_000_000;
+
+/// Share of successive full stacks through a kernel entry that must keep
+/// the same user leaf frame for [`CpuProfile::infer_lost_user_stacks`]
+/// to treat the entry as a syscall entry.
+pub const USER_STACK_INFER_MIN_AGREEMENT: f64 = 0.9;
+
+/// Fewest successive full-stack pairs that can qualify a kernel entry.
+pub const USER_STACK_INFER_MIN_PAIRS: u32 = 5;
+
+const USER_KERNEL_BOUNDARY_PC: u64 = 0x0000_8000_0000_0000;
+const USER_PC_FLOOR_PC: u64 = 0x10000;
+
+/// Number of leading (leaf-side) kernel frames when the rest of the
+/// stack is user frames; `None` for any other shape.
+fn kernel_prefix_len(frames: &[u64]) -> Option<usize> {
+    let k = frames
+        .iter()
+        .position(|&pc| pc < USER_KERNEL_BOUNDARY_PC)
+        .unwrap_or(frames.len());
+    frames[k..]
+        .iter()
+        .all(|pc| (USER_PC_FLOOR_PC..USER_KERNEL_BOUNDARY_PC).contains(pc))
+        .then_some(k)
 }
 
 /// Path basename for a main executable. Shared libraries and empty
@@ -2753,6 +2792,114 @@ impl CpuProfile {
             }
         }
         self.samples = samples;
+    }
+
+    /// Give user frames to in-kernel samples whose user callchain hwpmc
+    /// never collected. A sample taken in a system call waits for the
+    /// thread's return to user mode to walk the user stack; when that
+    /// takes more than a tick (the call sleeps, or the thread wakes on
+    /// another CPU) the kernel delivers it with the kernel stack alone,
+    /// rooted at the syscall entry (`amd64_syscall`).
+    ///
+    /// The user stack can't change during a system call, and a thread
+    /// mostly reaches one syscall call site from one place, so another
+    /// sample of the same thread in the same call has the right user
+    /// frames. The match is the next (else previous) sample of the same
+    /// thread within [`USER_STACK_INFER_MAX_GAP_US`] whose two outermost
+    /// kernel frames are the same PCs: the kernel entry and the call
+    /// site under it (`sys_read`, ...). Kernel entries qualify when
+    /// successive full stacks through them keep the same user leaf
+    /// frame ([`USER_STACK_INFER_MIN_AGREEMENT`]); that holds for
+    /// syscalls and fails for interrupts and traps, whose user leaf is
+    /// wherever the thread happened to be. Matched samples get
+    /// [`CPU_SAMPLE_FLAG_USER_INFERRED`]. `samples` must be sorted by ts.
+    pub fn infer_lost_user_stacks(&mut self) {
+        // (tid, entry pc, call-site pc) for a full in-kernel stack.
+        let full_key = |s: &CpuStackSample| -> Option<((u32, u64, u64), usize)> {
+            if (s.flags & (CPU_SAMPLE_FLAG_TRUNC | CPU_SAMPLE_FLAG_USER_INFERRED)) != 0 {
+                return None;
+            }
+            let k = kernel_prefix_len(&s.frames)?;
+            (k >= 2 && k < s.frames.len()).then(|| ((s.tid, s.frames[k - 1], s.frames[k - 2]), k))
+        };
+        let samples = &self.samples;
+        // entry pc -> (pairs with the same user leaf, pairs)
+        let mut agreement: FxHashMap<u64, (u32, u32)> = FxHashMap::default();
+        let mut last_leaf: FxHashMap<(u32, u64, u64), u64> = FxHashMap::default();
+        for s in samples {
+            if let Some((key, k)) = full_key(s) {
+                let leaf = s.frames[k];
+                if let Some(prev) = last_leaf.insert(key, leaf) {
+                    let a = agreement.entry(key.1).or_default();
+                    a.0 += u32::from(prev == leaf);
+                    a.1 += 1;
+                }
+            }
+        }
+        let entry_pcs: FxHashSet<u64> = agreement
+            .into_iter()
+            .filter(|&(_, (same, n))| {
+                n >= USER_STACK_INFER_MIN_PAIRS
+                    && f64::from(same) >= USER_STACK_INFER_MIN_AGREEMENT * f64::from(n)
+            })
+            .map(|(pc, _)| pc)
+            .collect();
+        if entry_pcs.is_empty() {
+            return;
+        }
+        let lost_key = |s: &CpuStackSample| -> Option<(u32, u64, u64)> {
+            let n = s.frames.len();
+            if n < 2
+                || (s.flags & (CPU_SAMPLE_FLAG_TRUNC | CPU_SAMPLE_FLAG_IDLE)) != 0
+                || s.frames.iter().any(|&pc| pc < USER_KERNEL_BOUNDARY_PC)
+                || !entry_pcs.contains(&s.frames[n - 1])
+            {
+                return None;
+            }
+            Some((s.tid, s.frames[n - 1], s.frames[n - 2]))
+        };
+
+        let mut lost = 0u64;
+        let mut donor: Vec<Option<usize>> = vec![None; samples.len()];
+        let mut next: FxHashMap<(u32, u64, u64), usize> = FxHashMap::default();
+        for (i, s) in samples.iter().enumerate().rev() {
+            if let Some((key, _)) = full_key(s) {
+                next.insert(key, i);
+            } else if let Some(key) = lost_key(s) {
+                lost += 1;
+                donor[i] = next
+                    .get(&key)
+                    .copied()
+                    .filter(|&d| samples[d].ts - s.ts <= USER_STACK_INFER_MAX_GAP_US);
+            }
+        }
+        let mut prev: FxHashMap<(u32, u64, u64), usize> = FxHashMap::default();
+        for (i, s) in samples.iter().enumerate() {
+            if let Some((key, _)) = full_key(s) {
+                prev.insert(key, i);
+            } else if donor[i].is_none() {
+                if let Some(key) = lost_key(s) {
+                    donor[i] = prev
+                        .get(&key)
+                        .copied()
+                        .filter(|&d| s.ts - samples[d].ts <= USER_STACK_INFER_MAX_GAP_US);
+                }
+            }
+        }
+
+        let mut inferred = 0u64;
+        for (i, d) in donor.into_iter().enumerate() {
+            let Some(d) = d else {
+                continue;
+            };
+            let k = full_key(&self.samples[d]).map_or(0, |(_, k)| k);
+            let user: Vec<u64> = self.samples[d].frames[k..].to_vec();
+            let s = &mut self.samples[i];
+            s.frames.extend_from_slice(&user);
+            s.flags |= CPU_SAMPLE_FLAG_USER_INFERRED;
+            inferred += 1;
+        }
+        self.user_stack_inference = UserStackInference { lost, inferred };
     }
 
     /// The pack id referenced for a linker `file_id`, when one was

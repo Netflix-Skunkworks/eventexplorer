@@ -1018,6 +1018,24 @@ pub fn show_flame_gear_menu(
                         *needs_rebuild = true;
                     }
                 });
+                if ui
+                    .checkbox(
+                        &mut flame.filter.inferred_user_stacks,
+                        RichText::new("Infer lost user stacks").size(12.0),
+                    )
+                    .on_hover_text(
+                        "hwpmc delivers a sample taken in a system call with its kernel \
+                         stack alone when the thread doesn't return to user mode within a \
+                         tick, so it shows up rooted at `amd64_syscall`. When on, such \
+                         samples borrow the user frames of the nearest sample (within \
+                         60 s) of the same thread through the same syscall call site; \
+                         those frames are a guess. `elog_cli summary` prints how many \
+                         samples lost their user frames and how many were inferred.",
+                    )
+                    .changed()
+                {
+                    *needs_rebuild = true;
+                }
                 ui.checkbox(
                     &mut flame.rel_text,
                     RichText::new("Kernel+offset labels").size(12.0),

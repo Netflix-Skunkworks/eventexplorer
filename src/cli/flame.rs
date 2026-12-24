@@ -70,6 +70,7 @@ pub fn cmd_flame(profile: &CpuProfile, capture_start_us: u64, args: &[String]) {
             "--split-user-by-pid" => split_user_by_pid = true,
             "--group-by-process" => group_by_process = true,
             "--freq-scale" => freq_scale = true,
+            "--no-infer-user" => filter.inferred_user_stacks = false,
             "--cpu" => {
                 i += 1;
                 if let Some(v) = args.get(i) {

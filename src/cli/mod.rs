@@ -224,6 +224,8 @@ fn print_usage() {
     eprintln!(
         "                                             (same reference as percore --freq-scale)"
     );
+    eprintln!("                         --no-infer-user     keep in-syscall samples whose user");
+    eprintln!("                                             stack hwpmc lost as kernel-only");
     eprintln!("                         --start-s S         restrict to trace-relative seconds");
     eprintln!(
         "                         --end-s S           >= S / <= S (matches the GUI's time axis)"
@@ -537,6 +539,13 @@ pub fn run() {
             cpu_profile.threads.len(),
             cpu_profile.overflow_dropped,
         );
+        let usi = cpu_profile.user_stack_inference;
+        if usi.lost > 0 {
+            println!(
+                "  cpu_user_stacks: {} in-syscall samples lost user frames, {} inferred",
+                usi.lost, usi.inferred,
+            );
+        }
         let nlf = cpu_profile.linker_files.len();
         let nsym = cpu_profile.symbol_count();
         if nlf > 0 || nsym > 0 {
