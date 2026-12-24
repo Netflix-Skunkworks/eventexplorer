@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-24
+
 ### Added
 
 - Read elog version 4 files: the 24-byte header, providers and decode
@@ -21,6 +23,48 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   through its `SESSION_CREATE` (`instance_id`, `channel_id`) and the
   matching `CHANNEL_ID_ASSIGNED`, so the ELLA views read the same for
   captures from before and after the split.
+
+- Infer user stacks that hwpmc lost in system calls. A sample whose
+  thread slept or migrated before returning to user mode arrives with
+  its kernel stack alone, rooted at `amd64_syscall`; it now borrows the
+  user frames of the nearest sample (within 60 s) of the same thread
+  through the same syscall call site. The flame view's "Infer lost user
+  stacks" checkbox (on by default) and `elog_cli flame --no-infer-user`
+  turn it off; `elog_cli summary` prints the lost and inferred counts.
+
+- Decode TCP `SACK_V2` (108) as an ACK, so SACK-bearing ACKs from
+  current firmware feed the rate, limiter and send-buffer views.
+
+- Decode the nginx `CONN_DUMP` event (connections and requests each
+  worker's state dump covered); `nginxevents` and `nginxdiag` print it.
+
+- CPU panel gear menu: Fixed Y max, to plot two captures on one scale.
+
+- `elog_cli flame --freq-scale` weights samples by CPU clock, and
+  `elog_cli percore --ref-mhz` pins the frequency-scale reference.
+  `percore --bin-csv N` prints per-(bin, CPU) samples for plotting.
+
+- `elog_cli syscounts` dumps the System tab's RPS and Network Peers
+  series.
+
+- Fanout channel tabs get a hover with the channel name, node, IDs,
+  peak clients, duration and state.
+
+### Changed
+
+- The TCP session list and tabs are now "TCP connections"; tabs show the
+  remote ip:port with the port in muted amber.
+
+- UTC time-axis ticks fall on round wall-clock times.
+
+### Fixed
+
+- The cpu sampler rate detector no longer takes the gap hump of partly
+  idle CPUs for a slower rate after a clock boost, which doubled busy CPU on some
+  Zen 4 captures.
+
+- Flame graphs treat outermost PCs below 64 KiB as unwinder junk, so a
+  kernel thread is no longer classed as a user process.
 
 ## [1.6.5] - 2026-12-09
 
