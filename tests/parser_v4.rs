@@ -377,6 +377,27 @@ fn merged_drop_counters_start_a_new_run_when_any_counter_drops() {
 }
 
 #[test]
+fn merged_drop_counters_skip_an_unclosed_file_in_the_middle() {
+    let drops = merged_drops(&[
+        ("v4_unclosed_mid_0.elog", &[1], &[10, 1], true),
+        ("v4_unclosed_mid_1.elog", &[20], &[], false),
+        ("v4_unclosed_mid_2.elog", &[40], &[12, 1], true),
+    ]);
+    assert_eq!(drops, [12, 1, 0, 0]);
+}
+
+#[test]
+fn merged_drop_counters_skip_an_unclosed_file_at_the_end() {
+    // The last file to open never closes; the first one closes after it.
+    let drops = merged_drops(&[
+        ("v4_unclosed_end_0.elog", &[1, 100], &[30, 1], true),
+        ("v4_unclosed_end_1.elog", &[5], &[10, 1], true),
+        ("v4_unclosed_end_2.elog", &[20], &[], false),
+    ]);
+    assert_eq!(drops, [30, 1, 0, 0]);
+}
+
+#[test]
 fn v4_stream_segment_rebuilds_with_empty_seg_end() {
     let (stream, final_counters) = synthetic_elog_v4_stream(true);
     let segs = rebuild_elsr_segments(&stream);
