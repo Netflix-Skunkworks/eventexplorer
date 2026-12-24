@@ -368,6 +368,15 @@ fn merged_drop_counters_follow_close_order() {
 }
 
 #[test]
+fn merged_drop_counters_start_a_new_run_when_any_counter_drops() {
+    let drops = merged_drops(&[
+        ("v4_run_1.elog", &[1], &[100, 5], true),
+        ("v4_run_2.elog", &[50], &[150, 0], true),
+    ]);
+    assert_eq!(drops, [250, 5, 0, 0]);
+}
+
+#[test]
 fn v4_stream_segment_rebuilds_with_empty_seg_end() {
     let (stream, final_counters) = synthetic_elog_v4_stream(true);
     let segs = rebuild_elsr_segments(&stream);

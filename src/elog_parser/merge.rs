@@ -100,9 +100,11 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
 /// The drop counters for `captures`. Each file carries the subscription's
 /// cumulative counters as of its close, so the walk goes in close order
 /// (per-session files overlap) and within one run the latest value is the
-/// total; a counter that goes down marks a new run, and the run before it
-/// adds its final value. A file with every counter at zero (e.g. a v4
-/// file whose writer never closed it) carries none.
+/// total; any counter going down marks a new run for all four, and the
+/// run before it adds its final values. A new run whose counters all rise
+/// past the old run's looks like the same run and is undercounted. A file
+/// with every counter at zero (e.g. a v4 file whose writer never closed
+/// it) carries none.
 fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
     let mut by_close: Vec<&ParsedCapture> = captures.iter().collect();
     by_close.sort_by_key(|c| c.8.capture_end);
@@ -119,12 +121,12 @@ fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
         if now == [0; 4] && i.event_count == 0 {
             continue;
         }
-        for k in 0..4 {
-            if now[k] < last[k] {
+        if now.iter().zip(&last).any(|(n, l)| n < l) {
+            for k in 0..4 {
                 done[k] += last[k];
             }
-            last[k] = now[k];
         }
+        last = now;
     }
     std::array::from_fn(|k| done[k] + last[k])
 }
