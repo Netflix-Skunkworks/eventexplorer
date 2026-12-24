@@ -1217,6 +1217,8 @@ pub struct EllaProfile {
     /// `provider_id → role` from `NODE_INFO`, the producer's own
     /// declaration of what it is.
     pub roles: FxHashMap<u16, u8>,
+    /// Provider ids of the ELLA origin `ella` provider.
+    pub ella_providers: FxHashSet<u16>,
     /// Live `(provider_id, session_id, instance_id, sub_id)` from
     /// SUBSCRIBER_JOIN / SUBSCRIBER_LEAVE.
     pub live_subs: FxHashSet<(u16, u64, u32, u32)>,
@@ -1408,10 +1410,16 @@ impl EllaProfile {
     }
 
     pub fn node_label(&self, provider_id: u16) -> String {
+        if self.ella_providers.contains(&provider_id) {
+            return format!("ella#{provider_id}");
+        }
         self.node_role(provider_id).label(provider_id)
     }
 
     pub fn node_cli_prefix(&self, provider_id: u16) -> String {
+        if self.ella_providers.contains(&provider_id) {
+            return format!("ella#{provider_id}");
+        }
         self.node_role(provider_id).cli_prefix(provider_id)
     }
 

@@ -1140,6 +1140,7 @@ pub fn ingest_ella_origin(
     size: usize,
     schema: Option<&ProviderSchema>,
 ) -> bool {
+    prof.ella_providers.insert(provider_id);
     let r = PayloadReader::new(schema, event_id, data, off, size);
     match event_id {
         EVT_ELLA_SESSION_CREATE if r.typed() || size >= 73 => {

@@ -574,6 +574,7 @@ fn merge_ella(dst: &mut EllaProfile, mut src: EllaProfile) {
         frame_totals,
         instances,
         roles,
+        ella_providers,
         live_subs,
         session_gens,
         channel_id_sessions,
@@ -604,6 +605,7 @@ fn merge_ella(dst: &mut EllaProfile, mut src: EllaProfile) {
     append_by_ts(&mut dst.frame_totals, frame_totals, |s| s.ts);
     dst.instances.extend(instances);
     dst.roles.extend(roles);
+    dst.ella_providers.extend(ella_providers);
     dst.live_subs.extend(live_subs);
     dst.session_gens.extend(session_gens);
     for (key, joined) in channel_id_sessions {
