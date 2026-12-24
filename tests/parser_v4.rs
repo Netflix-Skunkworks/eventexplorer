@@ -715,6 +715,34 @@ fn merged_drop_spans_start_at_the_header_not_a_drained_announcement() {
 }
 
 #[test]
+fn merged_drop_spans_use_an_untrimmed_header_start() {
+    // The second file's three early events and 70 s gap look like drained
+    // backlog, which trims its origin past the first file's end.
+    let t = CAPTURE_START;
+    let paths = merged_paths(
+        "v4_trimmed_span",
+        &[
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 50)], &[10]),
+            synthetic_elog_v4_ops(
+                7,
+                &[
+                    Announce("alpha", t),
+                    Ping(t + 1),
+                    Ping(t + 2),
+                    Ping(t + 3),
+                    Ping(t + 70_000_000),
+                    Ping(t + 300_000_000),
+                ],
+                &[5],
+            ),
+        ],
+    );
+    let fi = parse_elogs(&paths).expect("merge session files").8;
+    assert_eq!(fi.dropped, 10);
+    assert!(fi.sources.iter().all(|s| s.capture_start == t));
+}
+
+#[test]
 fn merged_drop_counters_start_a_new_run_when_any_counter_drops() {
     let drops = merged_drops(&[
         ("v4_run_1.elog", &[1], &[100, 5], true),

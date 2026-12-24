@@ -158,19 +158,23 @@ fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
     std::array::from_fn(|k| done[k] + last[k])
 }
 
-/// Where a capture's timeline really begins: the parser's origin (the
-/// header anchor, trimmed past any drained backlog). A v4 header carries
-/// the file's own start. An older rolled file may repeat the first file's
-/// anchor, so there the first real event wins when it is later.
+/// Where a capture's timeline really begins. A v4 header carries the
+/// file's own start, untrimmed, since a quiet per-session file looks like
+/// drained backlog; an earlier event wins. An older rolled file may
+/// repeat the first file's anchor, so there the parser's origin (trimmed
+/// past any drained backlog) yields to the first real event when it is
+/// later.
 pub fn capture_origin(providers: &[Provider], info: &FileInfo) -> u64 {
-    if info.version >= 4 {
-        return info.capture_start;
-    }
     let first_event = providers
         .iter()
         .filter(|p| p.name != ELOG_PROVIDER_NAME)
         .filter_map(|p| p.first_ts)
         .min();
+    if info.version >= 4 {
+        return info
+            .header_capture_start
+            .min(first_event.unwrap_or(u64::MAX));
+    }
     info.capture_start.max(first_event.unwrap_or(0))
 }
 
