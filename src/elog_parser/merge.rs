@@ -200,7 +200,7 @@ fn merge_into(dst: &mut ParsedCapture, src: ParsedCapture) -> Result<()> {
     ) = dst;
 
     // v4 announces providers in-band as the kernel recycles their ids.
-    let recycles_ids = d_info.version >= 4 && s_info.version >= 4;
+    let recycles_ids = s_info.version >= 4;
     merge_providers(d_providers, s_providers, recycles_ids)?;
     // The profiles are independent, so the big ones merge in parallel.
     join(

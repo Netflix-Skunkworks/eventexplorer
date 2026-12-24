@@ -26,6 +26,7 @@ use support::{
     synthetic_elog_v4_late_provider, synthetic_elog_v4_ping_seq,
     synthetic_elog_v4_recycled_generic, synthetic_elog_v4_recycled_provider_id,
     synthetic_elog_v4_recycled_same_name, synthetic_elog_v4_stream, write_temp_elog, CAPTURE_START,
+    TCP_PID,
 };
 
 fn parse(bytes: &[u8]) -> ParsedCapture {
@@ -345,6 +346,22 @@ fn v4_id_recycled_between_rolled_files_starts_a_new_provider() {
         .map(|p| (p.name.as_str(), p.event_count))
         .collect();
     assert_eq!(entries, [("tcp", 2), ("renamed", 2)]);
+}
+
+#[test]
+fn v4_file_after_a_v3_file_can_recycle_its_ids() {
+    let v3 = write_temp_elog("v3_before_v4.elog", &synthetic_elog_v3(&[]));
+    let v4 = synthetic_elog_v4_announced(TCP_PID, "renamed", CAPTURE_START + 60_000_000, 2, &[]);
+    let v4 = write_temp_elog("v4_after_v3.elog", &v4);
+    let paths = [v3, v4].map(|p| p.to_string_lossy().into_owned());
+    let merged = parse_elogs(&paths).expect("merge a v3 and a v4 file");
+    let names: Vec<&str> = merged
+        .9
+        .iter()
+        .filter(|p| p.id == TCP_PID)
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(names, ["tcp", "renamed"]);
 }
 
 #[test]
