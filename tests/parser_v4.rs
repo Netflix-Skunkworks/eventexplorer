@@ -188,6 +188,12 @@ fn v4_recycled_provider_id_starts_a_new_provider() {
             .map(|p| (p.name.as_str(), p.event_count, p.schema_name.as_deref()))
             .collect();
     assert_eq!(entries, [("tcp", 1, Some("tcp")), ("renamed", 2, None)]);
+    let names: Vec<Vec<&str>> =
+        v4.9.iter()
+            .filter(|p| p.id == pid)
+            .map(|p| p.events.iter().map(|e| e.name.as_str()).collect())
+            .collect();
+    assert_eq!(names, [vec!["IN"], vec!["id_100"]]);
     assert_eq!(v4.8.skipped_other_providers, 2);
     assert!(!v4.0.contains_key(&0x3000));
 

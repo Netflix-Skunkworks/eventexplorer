@@ -453,6 +453,9 @@ fn parse_elog_from(
     // deduplicated by schema_id so identical schemas shared across
     // providers (e.g. multiple "tcp" stacks) are only parsed once.
     let mut schema_by_provider_id: FxHashMap<u16, ProviderSchema> = FxHashMap::default();
+    // The schema each `providers` entry resolved, which outlives a
+    // recycled id's entry in `schema_by_provider_id`.
+    let mut provider_schemas: Vec<Option<ProviderSchema>> = vec![None; providers.len()];
     let mut divergent: FxHashMap<u16, FxHashSet<u32>> = FxHashMap::default();
     // Kept in scope past the header's own blob table (unlike the rest of
     // this block's locals) so an in-band EVT_PROVIDER_BLOB announcement
@@ -498,7 +501,7 @@ fn parse_elog_from(
         // One-time, per-provider validation: does this hardcoded decoder
         // family still match the resolved schema's byte layout? See
         // `schema_validate::validate_hardcoded_decoders`.
-        for provider in providers.iter_mut() {
+        for (provider, slot) in providers.iter_mut().zip(&mut provider_schemas) {
             let Some(schema) = schema_by_provider_id.get(&provider.id).cloned() else {
                 continue;
             };
@@ -507,6 +510,7 @@ fn parse_elog_from(
                 .map(|(k, _)| *k)
                 .unwrap_or(ProviderKind::Other);
             apply_resolved_schema(provider, kind, &schema, &mut divergent);
+            *slot = Some(schema);
         }
     }
 
@@ -725,6 +729,7 @@ fn parse_elog_from(
                             provider_bytes.push(0);
                             provider_sessions.push(FxHashSet::default());
                             event_acc.push(ProviderEventAcc::default());
+                            provider_schemas.push(None);
                             idx
                         }
                     };
@@ -739,6 +744,7 @@ fn parse_elog_from(
                                 &schema,
                                 &mut divergent,
                             );
+                            provider_schemas[idx] = Some(schema);
                         }
                     }
                 } else if event_id == EVT_PROVIDER_BLOB && payload_size >= SCHEMA_ID_LEN + 4 {
@@ -767,6 +773,7 @@ fn parse_elog_from(
                                                 &schema,
                                                 &mut divergent,
                                             );
+                                            provider_schemas[idx] = Some(schema.clone());
                                         }
                                     }
                                 }
@@ -2223,8 +2230,7 @@ fn parse_elog_from(
         event_acc,
         unknown_events,
         elog_events,
-        &provider_kind,
-        &schema_by_provider_id,
+        provider_schemas,
         split_schema,
     );
 
@@ -2595,18 +2601,14 @@ fn attach_event_stats(
     event_acc: Vec<ProviderEventAcc>,
     unknown_events: FxHashMap<u16, ProviderEventAcc>,
     elog_events: ProviderEventAcc,
-    provider_kind: &FxHashMap<u16, (ProviderKind, usize)>,
-    schemas: &FxHashMap<u16, ProviderSchema>,
+    schemas: Vec<Option<ProviderSchema>>,
     split_schema: bool,
 ) {
     debug_assert_eq!(providers.len(), event_acc.len());
-    for (provider, acc) in providers.iter_mut().zip(event_acc) {
-        let kind = provider_kind
-            .get(&provider.id)
-            .map(|(k, _)| *k)
-            .unwrap_or(ProviderKind::Other);
-        let schema = schemas.get(&provider.id);
-        fill_provider_events(provider, kind, acc, schema, split_schema, |_| None);
+    debug_assert_eq!(providers.len(), schemas.len());
+    for ((provider, acc), schema) in providers.iter_mut().zip(event_acc).zip(schemas) {
+        let kind = provider_kind_for_name(&provider.name);
+        fill_provider_events(provider, kind, acc, schema.as_ref(), split_schema, |_| None);
     }
     let mut unknown: Vec<(u16, ProviderEventAcc)> = unknown_events.into_iter().collect();
     unknown.sort_by_key(|(id, _)| *id);
