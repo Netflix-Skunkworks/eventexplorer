@@ -3943,3 +3943,30 @@ pub fn synthetic_elog_nginx_schema(blob: &[u8], events: &[NginxSchemaEvent]) -> 
     out.extend_from_slice(&w.events);
     out
 }
+
+/// A v4 file that announces each `(name, ts)` of `seq` as provider `pid`
+/// and logs one `PING` at `ts + 1`, then, when `closed`, a final
+/// `EVT_COUNTERS` of `drops` and the tail.
+pub fn synthetic_elog_v4_ping_seq(
+    pid: u16,
+    seq: &[(&str, u64)],
+    drops: &[u64],
+    closed: bool,
+) -> Vec<u8> {
+    let mut w = Writer::new();
+    for &(name, ts) in seq {
+        v4_ping_provider(&mut w, pid, name, ts);
+        w.event(pid, 0, ts + 1, 0x5000, 100, 300, &[0u8; 4]);
+    }
+    let mut out = Vec::new();
+    v4_header(&mut out);
+    out.extend_from_slice(&w.events);
+    if closed {
+        let mut counters = drops.to_vec();
+        counters.resize(4, 0);
+        counters.push(w.count);
+        let len = v4_counters(&mut out, newest_ts(&w.events), &counters);
+        v4_tail(&mut out, len);
+    }
+    out
+}

@@ -23,9 +23,9 @@ use event_explorer::elog_parser::*;
 use support::{
     rebuild_elsr_segments, synthetic_elog_cpu_only_split_schema, synthetic_elog_v3,
     synthetic_elog_v4, synthetic_elog_v4_announced, synthetic_elog_v4_cpu_only_split_schema,
-    synthetic_elog_v4_late_provider, synthetic_elog_v4_recycled_generic,
-    synthetic_elog_v4_recycled_provider_id, synthetic_elog_v4_recycled_same_name,
-    synthetic_elog_v4_stream, write_temp_elog, CAPTURE_START,
+    synthetic_elog_v4_late_provider, synthetic_elog_v4_ping_seq,
+    synthetic_elog_v4_recycled_generic, synthetic_elog_v4_recycled_provider_id,
+    synthetic_elog_v4_recycled_same_name, synthetic_elog_v4_stream, write_temp_elog, CAPTURE_START,
 };
 
 fn parse(bytes: &[u8]) -> ParsedCapture {
@@ -244,6 +244,47 @@ fn generic_events_name_the_provider_that_held_a_recycled_id() {
         .filter_map(|l| l.split_whitespace().nth(1))
         .collect();
     assert_eq!(pnames, ["alpha", "beta"], "{out}");
+}
+
+#[test]
+fn merged_recycled_id_continues_only_its_holder_at_the_time() {
+    let t = CAPTURE_START;
+    let files: [&[(&str, u64)]; 2] = [
+        &[("alpha", t), ("beta", t + 10)],
+        &[("beta", t + 15), ("alpha", t + 20), ("beta", t + 30)],
+    ];
+    let paths: Vec<String> = files
+        .iter()
+        .enumerate()
+        .map(|(i, seq)| {
+            let bytes = synthetic_elog_v4_ping_seq(7, seq, &[], true);
+            let path = write_temp_elog(&format!("v4_pingpong_{i}.elog"), &bytes);
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_elog_cli"))
+        .args(&paths)
+        .arg("generic")
+        .output()
+        .expect("run elog_cli");
+    let out = String::from_utf8_lossy(&out.stdout);
+    let pnames: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("PING"))
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(pnames, ["alpha", "beta", "beta", "alpha", "beta"], "{out}");
+    let merged = parse_elogs(&paths).expect("merge ping-pong files");
+    let entries: Vec<(&str, u64)> = merged
+        .9
+        .iter()
+        .filter(|p| p.id == 7)
+        .map(|p| (p.name.as_str(), p.event_count))
+        .collect();
+    assert_eq!(
+        entries,
+        [("alpha", 1), ("beta", 2), ("alpha", 1), ("beta", 1)]
+    );
 }
 
 #[test]

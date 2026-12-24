@@ -36,8 +36,9 @@
 //!    key on them. A pre-v4 rolled set carries the same table forward, so
 //!    ids that appear in more than one file must name the same provider.
 //!    v4 files announce providers in-band and the kernel recycles freed
-//!    ids, so there a provider is matched on id and name, and an id under
-//!    a new name starts a new provider.
+//!    ids, so there a provider continues whichever provider held its id
+//!    at its first event when the names match, and starts a new one
+//!    otherwise.
 //!
 //! Both the ordering and the clock check work off event timestamps and
 //! tolerate either header-anchor convention `elog` has used for rolled
@@ -311,17 +312,21 @@ fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>, recycles_ids: bo
         } = provider;
 
         // A file can hold several providers under one recycled id, and
-        // a v4 id can be recycled between two files of the set.
-        let Some(existing) = dst
-            .iter()
-            .position(|p| p.id == id && p.name == name)
-            .or_else(|| {
-                (!recycles_ids)
-                    .then(|| dst.iter().position(|p| p.id == id))
-                    .flatten()
-            })
-            .map(|i| &mut dst[i])
-        else {
+        // a v4 id can be recycled between two files of the set, so a v4
+        // provider continues only the holder of its id at its first event.
+        let existing = if recycles_ids {
+            dst.iter()
+                .enumerate()
+                .filter(|(_, p)| p.id == id && (first_ts.is_none() || p.first_ts <= first_ts))
+                .max_by_key(|&(i, p)| (p.first_ts, i))
+                .filter(|(_, p)| p.name == name)
+                .map(|(i, _)| i)
+        } else {
+            dst.iter()
+                .position(|p| p.id == id && p.name == name)
+                .or_else(|| dst.iter().position(|p| p.id == id))
+        };
+        let Some(existing) = existing.map(|i| &mut dst[i]) else {
             dst.push(Provider {
                 id,
                 name,
