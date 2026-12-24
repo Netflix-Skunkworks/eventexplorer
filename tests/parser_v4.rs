@@ -522,6 +522,32 @@ fn merged_drop_counters_follow_close_order() {
 }
 
 #[test]
+fn merged_drop_counters_take_the_max_of_overlapping_files() {
+    // s1 idles after t+50 and holds the exit counters; s2 logs until t+80
+    // and closes at its SESSION_END.
+    let t = CAPTURE_START;
+    let paths: Vec<String> = [
+        synthetic_elog_v4_ops(5, &[Announce("tcp", t), Ping(t + 1), Ping(t + 50)], &[50]),
+        synthetic_elog_v4_ops(
+            5,
+            &[Announce("tcp", t + 4), Ping(t + 5), Ping(t + 80)],
+            &[20],
+        ),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, bytes)| {
+        let path = write_temp_elog(&format!("v4_overlap_drops_{i}.elog"), bytes);
+        path.to_string_lossy().into_owned()
+    })
+    .collect();
+    let fi = parse_elogs(&paths)
+        .expect("merge overlapping session files")
+        .8;
+    assert_eq!(fi.dropped, 50);
+}
+
+#[test]
 fn merged_drop_counters_start_a_new_run_when_any_counter_drops() {
     let drops = merged_drops(&[
         ("v4_run_1.elog", &[1], &[100, 5], true),

@@ -107,29 +107,51 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
 }
 
 /// The drop counters for `captures`. Each file carries the subscription's
-/// cumulative counters as of its close, so the walk goes in close order
-/// (per-session files overlap) and within one run the latest value is the
-/// total; any counter going down marks a new run for all four, and the
-/// run before it adds its final values. A new run whose counters all rise
-/// past the old run's looks like the same run and is undercounted. A file
-/// with every counter at zero (e.g. a v4 file whose writer never closed
-/// it) carries none.
+/// cumulative counters as of its close, but per-session files overlap
+/// and a file still open at exit gets the exit counters, so files whose
+/// spans overlap form one segment holding the per-counter max. Segments
+/// go in time order, and within one run the latest is the total; any
+/// counter going down marks a new run for all four, and the run before
+/// it adds its final values. A new run whose counters all rise past the
+/// old run's looks like the same run and is undercounted. A file with
+/// every counter at zero (e.g. a v4 file whose writer never closed it)
+/// carries none.
 fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
-    let mut by_close: Vec<&ParsedCapture> = captures.iter().collect();
-    by_close.sort_by_key(|c| c.8.capture_end);
+    let mut spans: Vec<(u64, u64, [u64; 4])> = captures
+        .iter()
+        .filter_map(|c| {
+            let i = &c.8;
+            let now = [
+                i.dropped,
+                i.user_dropped_full,
+                i.user_dropped_prejoin,
+                i.user_dropped_late,
+            ];
+            if now == [0; 4] && i.event_count == 0 {
+                return None;
+            }
+            // A v4 file re-announces its providers as it opens.
+            let opened = c.9.iter().filter_map(|p| p.announced_ts).min();
+            let start = min_opt(Some(capture_origin(&c.9, i)), opened).unwrap_or(0);
+            Some((start, i.capture_end.max(start), now))
+        })
+        .collect();
+    spans.sort_by_key(|&(start, end, _)| (start, end));
+    let mut segments: Vec<(u64, [u64; 4])> = Vec::new();
+    for (start, end, now) in spans {
+        match segments.last_mut() {
+            Some((seg_end, max)) if start <= *seg_end => {
+                *seg_end = (*seg_end).max(end);
+                for k in 0..4 {
+                    max[k] = max[k].max(now[k]);
+                }
+            }
+            _ => segments.push((end, now)),
+        }
+    }
     let mut done = [0u64; 4];
     let mut last = [0u64; 4];
-    for c in by_close {
-        let i = &c.8;
-        let now = [
-            i.dropped,
-            i.user_dropped_full,
-            i.user_dropped_prejoin,
-            i.user_dropped_late,
-        ];
-        if now == [0; 4] && i.event_count == 0 {
-            continue;
-        }
+    for (_, now) in segments {
         if now.iter().zip(&last).any(|(n, l)| n < l) {
             for k in 0..4 {
                 done[k] += last[k];
