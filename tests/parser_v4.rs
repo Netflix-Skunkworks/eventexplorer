@@ -255,3 +255,24 @@ fn v4_cli_prints_counters_and_sizes() {
     assert!(v4.contains("COUNTERS"), "{v4}");
     assert!(v4.contains("PROVIDER_INFO"), "{v4}");
 }
+
+#[test]
+fn unknown_version_is_rejected() {
+    let (mut bytes, _) = synthetic_elog_v4(&[], true);
+    bytes[4..8].copy_from_slice(&5u32.to_le_bytes());
+    let Err(err) = parse_elog_bytes_with_progress(&bytes, &LoadProgress::default()) else {
+        panic!("version 5 parsed");
+    };
+    assert!(err.to_string().contains("version 5"), "{err}");
+
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("v5_sizes.elog");
+    std::fs::write(&path, &bytes).expect("write fixture");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_elog_cli"))
+        .arg(&path)
+        .arg("sizes")
+        .output()
+        .expect("run elog_cli");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("version 5"), "{stderr}");
+}

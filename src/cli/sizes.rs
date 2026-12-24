@@ -149,6 +149,12 @@ fn scan_file(
         ));
     }
     let version = le_u32(data, 4);
+    if !(1..=4).contains(&version) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Unsupported ELOG version {version}"),
+        ));
+    }
     let mut prov_name: FxHashMap<u16, String> = FxHashMap::default();
     let mut prov_kind: FxHashMap<u16, ProviderKind> = FxHashMap::default();
     let mut prov_sid: FxHashMap<u16, [u8; SCHEMA_ID_LEN]> = FxHashMap::default();
@@ -156,7 +162,7 @@ fn scan_file(
     // v4 has no provider table or blob section; its in-band
     // announcements are handled by the walk below, and the cpu pre-pass
     // learns provider kinds from them.
-    let off = if version >= 4 {
+    let off = if version == 4 {
         FILE_HDR_SIZE_V4
     } else {
         scan_legacy_tables(
@@ -194,7 +200,7 @@ fn scan_file(
     let mut cpu_id1: u64 = 0;
     let mut cpu_id3: u64 = 0;
     let mut scan_kind = prov_kind.clone();
-    let cpu_needs_scan = version >= 4
+    let cpu_needs_scan = version == 4
         || prov_kind
             .iter()
             .any(|(pid, k)| *k == ProviderKind::Cpu && !schema_by_pid.contains_key(pid));

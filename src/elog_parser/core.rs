@@ -297,7 +297,13 @@ fn parse_elog_from(
     let version = data.u32(4);
     let capture_start = data.u64(8);
     let start_utc_us = data.u64(16);
-    let is_v4 = version >= 4;
+    if !(1..=4).contains(&version) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Unsupported ELOG version {version}"),
+        ));
+    }
+    let is_v4 = version == 4;
     if !is_v4 && data.len() < COMMON_HDR_SIZE {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
