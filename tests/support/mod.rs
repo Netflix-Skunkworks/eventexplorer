@@ -2739,9 +2739,9 @@ pub struct EdbStruct {
     pub fields: Vec<EdbField>,
 }
 
-pub struct EdbEvent {
+pub struct EdbEvent<'a> {
     pub id: u32,
-    pub name: &'static str,
+    pub name: &'a str,
     /// 1-based index into the blob's struct list; `0` means no payload.
     pub struct_index: u16,
     pub format: &'static str,
@@ -3454,8 +3454,9 @@ pub fn synthetic_elog_v4_announced(
 }
 
 /// Announces `name` as provider `pid` at `ts`, with a decode blob that
-/// defines event 100 as `PING`.
+/// defines event 100 as `<NAME>_PING`.
 fn v4_ping_provider(w: &mut Writer, pid: u16, name: &str, ts: u64) {
+    let event = format!("{}_PING", name.to_ascii_uppercase());
     let blob = build_edb1(
         name,
         &[EdbStruct {
@@ -3464,7 +3465,7 @@ fn v4_ping_provider(w: &mut Writer, pid: u16, name: &str, ts: u64) {
         }],
         &[EdbEvent {
             id: 100,
-            name: "PING",
+            name: &event,
             struct_index: 1,
             format: "",
         }],
@@ -3503,7 +3504,7 @@ pub fn synthetic_elog_v4_recycled_same_name() -> Vec<u8> {
 }
 
 /// A v4 file where provider id 7 is "alpha", then is recycled as "beta";
-/// each logs one schema-decoded `PING`.
+/// each logs one event decoded by its own schema.
 pub fn synthetic_elog_v4_recycled_generic() -> Vec<u8> {
     const PID: u16 = 7;
     let mut w = Writer::new();
@@ -3945,7 +3946,7 @@ pub fn synthetic_elog_nginx_schema(blob: &[u8], events: &[NginxSchemaEvent]) -> 
 }
 
 /// A v4 file that announces each `(name, ts)` of `seq` as provider `pid`
-/// and logs one `PING` at `ts + 1`, then, when `closed`, a final
+/// and logs one `<NAME>_PING` at `ts + 1`, then, when `closed`, a final
 /// `EVT_COUNTERS` of `drops` and the tail.
 pub fn synthetic_elog_v4_ping_seq(
     pid: u16,

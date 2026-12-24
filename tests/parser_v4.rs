@@ -233,17 +233,37 @@ fn v4_same_name_reannounced_with_another_schema_drops_the_old_one() {
 
 #[test]
 fn generic_events_name_the_provider_that_held_a_recycled_id() {
-    let out = run_cli(
-        "v4_recycled_generic.elog",
-        &synthetic_elog_v4_recycled_generic(),
-        &["generic"],
-    );
-    let pnames: Vec<&str> = out
+    let bytes = synthetic_elog_v4_recycled_generic();
+    let out = run_cli("v4_recycled_generic.elog", &bytes, &["generic"]);
+    let names: Vec<(&str, &str)> = out
         .lines()
         .filter(|l| l.contains("PING"))
-        .filter_map(|l| l.split_whitespace().nth(1))
+        .filter_map(|l| {
+            let mut cols = l.split_whitespace().skip(1);
+            Some((cols.next()?, cols.next()?))
+        })
         .collect();
-    assert_eq!(pnames, ["alpha", "beta"], "{out}");
+    assert_eq!(
+        names,
+        [("alpha", "ALPHA_PING"), ("beta", "BETA_PING")],
+        "{out}"
+    );
+    assert_eq!(
+        provider_event_names(&parse(&bytes).9, 7),
+        [("alpha", vec!["ALPHA_PING"]), ("beta", vec!["BETA_PING"])]
+    );
+}
+
+/// Each provider entry on `id` with the names of its events.
+fn provider_event_names(providers: &[Provider], id: u16) -> Vec<(&str, Vec<&str>)> {
+    providers
+        .iter()
+        .filter(|p| p.id == id)
+        .map(|p| {
+            let events = p.events.iter().map(|e| e.name.as_str()).collect();
+            (p.name.as_str(), events)
+        })
+        .collect()
 }
 
 #[test]
@@ -284,6 +304,15 @@ fn merged_recycled_id_continues_only_its_holder_at_the_time() {
     assert_eq!(
         entries,
         [("alpha", 1), ("beta", 2), ("alpha", 1), ("beta", 1)]
+    );
+    assert_eq!(
+        provider_event_names(&merged.9, 7),
+        [
+            ("alpha", vec!["ALPHA_PING"]),
+            ("beta", vec!["BETA_PING"]),
+            ("alpha", vec!["ALPHA_PING"]),
+            ("beta", vec!["BETA_PING"]),
+        ]
     );
 }
 
