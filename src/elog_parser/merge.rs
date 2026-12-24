@@ -313,18 +313,20 @@ fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>, recycles_ids: bo
             schema_event_count,
             schema_divergent_events,
             schema_new_fields,
+            schema_id,
             events,
         } = provider;
 
         // A file can hold several providers under one recycled id, and
         // a v4 id can be recycled between two files of the set, so a v4
-        // provider continues only the holder of its id at its first event.
+        // provider continues only the holder of its id at its first event,
+        // and only when name and schema both match.
         let existing = if recycles_ids {
             dst.iter()
                 .enumerate()
                 .filter(|(_, p)| p.id == id && (first_ts.is_none() || p.first_ts <= first_ts))
                 .max_by_key(|&(i, p)| (p.first_ts, i))
-                .filter(|(_, p)| p.name == name)
+                .filter(|(_, p)| p.name == name && p.schema_id == schema_id)
                 .map(|(i, _)| i)
         } else {
             dst.iter()
@@ -344,6 +346,7 @@ fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>, recycles_ids: bo
                 schema_event_count,
                 schema_divergent_events,
                 schema_new_fields,
+                schema_id,
                 events,
             });
             continue;

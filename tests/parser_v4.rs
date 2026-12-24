@@ -349,6 +349,31 @@ fn v4_id_recycled_between_rolled_files_starts_a_new_provider() {
 }
 
 #[test]
+fn v4_same_name_with_another_schema_across_files_starts_a_new_provider() {
+    let t = CAPTURE_START;
+    let files = [
+        synthetic_elog_v4_ping_seq(7, &[("probe", t)], &[], true),
+        synthetic_elog_v4_announced(7, "probe", t + 10, 2, &[]),
+    ];
+    let paths: Vec<String> = files
+        .iter()
+        .enumerate()
+        .map(|(i, bytes)| {
+            let path = write_temp_elog(&format!("v4_reschema_across_{i}.elog"), bytes);
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let merged = parse_elogs(&paths).expect("merge files with a re-schemed provider");
+    let entries: Vec<(u64, Option<&str>)> = merged
+        .9
+        .iter()
+        .filter(|p| p.id == 7)
+        .map(|p| (p.event_count, p.schema_name.as_deref()))
+        .collect();
+    assert_eq!(entries, [(1, Some("probe")), (2, None)]);
+}
+
+#[test]
 fn v4_file_after_a_v3_file_can_recycle_its_ids() {
     let v3 = write_temp_elog("v3_before_v4.elog", &synthetic_elog_v3(&[]));
     let v4 = synthetic_elog_v4_announced(TCP_PID, "renamed", CAPTURE_START + 60_000_000, 2, &[]);

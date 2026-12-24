@@ -424,10 +424,12 @@ fn parse_elog_from(
         let name = String::from_utf8_lossy(&pname_bytes[..end]).to_string();
         let kind = provider_kind_for_name(&name);
         provider_kind.insert(pid, (kind, providers.len()));
+        let mut schema_id = None;
         if is_v2 {
             let mut sid = [0u8; SCHEMA_ID_LEN];
             sid.copy_from_slice(data.slice(off + 34, off + 34 + SCHEMA_ID_LEN));
             provider_schema_id.insert(pid, sid);
+            schema_id = Some(sid).filter(|s| *s != [0u8; SCHEMA_ID_LEN]);
         }
         providers.push(Provider {
             id: pid,
@@ -441,6 +443,7 @@ fn parse_elog_from(
             schema_event_count: 0,
             schema_divergent_events: Vec::new(),
             schema_new_fields: Vec::new(),
+            schema_id,
             events: Vec::new(),
         });
         off += provider_row_size;
@@ -722,6 +725,7 @@ fn parse_elog_from(
                                 schema_event_count: 0,
                                 schema_divergent_events: Vec::new(),
                                 schema_new_fields: Vec::new(),
+                                schema_id: None,
                                 events: Vec::new(),
                             });
                             provider_counts.push(0);
@@ -736,6 +740,7 @@ fn parse_elog_from(
                     };
                     provider_kind.insert(pid, (kind, idx));
                     if is_v2 && sid != [0u8; SCHEMA_ID_LEN] {
+                        providers[idx].schema_id.get_or_insert(sid);
                         provider_schema_id.insert(pid, sid);
                         if let Some(schema) = blob_by_schema_id.get(&sid).cloned() {
                             schema_by_provider_id.insert(pid, schema.clone());
@@ -2587,6 +2592,7 @@ fn push_synthetic_provider(
         schema_event_count: 0,
         schema_divergent_events: Vec::new(),
         schema_new_fields: Vec::new(),
+        schema_id: None,
         events: Vec::new(),
     };
     fill_provider_events(&mut provider, kind, acc, None, false, name_override);

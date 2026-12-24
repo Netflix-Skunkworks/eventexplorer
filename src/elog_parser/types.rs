@@ -181,6 +181,8 @@ pub struct Provider {
     /// signal to extend the decoder deliberately, computed once per
     /// file rather than per event.
     pub schema_new_fields: Vec<String>,
+    /// Schema id from this provider's announcement, when nonzero (v2+).
+    pub schema_id: Option<[u8; SCHEMA_ID_LEN]>,
     /// Per-event record counts and sizes. Includes schema events the
     /// capture never recorded (`EventStat::defined_only`).
     pub events: Vec<EventStat>,
