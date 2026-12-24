@@ -23,10 +23,11 @@ use event_explorer::elog_parser::*;
 use support::{
     rebuild_elsr_segments, synthetic_elog_cpu_only_split_schema, synthetic_elog_v3,
     synthetic_elog_v4, synthetic_elog_v4_announced, synthetic_elog_v4_cpu_only_split_schema,
-    synthetic_elog_v4_late_provider, synthetic_elog_v4_ping_seq,
+    synthetic_elog_v4_late_provider, synthetic_elog_v4_ops, synthetic_elog_v4_ping_seq,
     synthetic_elog_v4_recycled_generic, synthetic_elog_v4_recycled_provider_id,
-    synthetic_elog_v4_recycled_same_name, synthetic_elog_v4_stream, write_temp_elog, CAPTURE_START,
-    TCP_PID,
+    synthetic_elog_v4_recycled_same_name, synthetic_elog_v4_stream, write_temp_elog,
+    V4Op::{Announce, Ping},
+    CAPTURE_START, TCP_PID,
 };
 
 fn parse(bytes: &[u8]) -> ParsedCapture {
@@ -387,6 +388,78 @@ fn v4_file_after_a_v3_file_can_recycle_its_ids() {
         .map(|p| p.name.as_str())
         .collect();
     assert_eq!(names, ["tcp", "renamed"]);
+}
+
+/// Merges `files` and returns provider 7's `(name, event_count)` entries.
+fn merged_entries(tag: &str, files: &[Vec<u8>]) -> Vec<(String, u64)> {
+    let paths: Vec<String> = files
+        .iter()
+        .enumerate()
+        .map(|(i, bytes)| {
+            let path = write_temp_elog(&format!("v4_{tag}_{i}.elog"), bytes);
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let merged = parse_elogs(&paths).expect("merge v4 files");
+    merged
+        .9
+        .iter()
+        .filter(|p| p.id == 7)
+        .map(|p| (p.name.clone(), p.event_count))
+        .collect()
+}
+
+fn entries(v: &[(&str, u64)]) -> Vec<(String, u64)> {
+    v.iter().map(|&(n, c)| (n.to_string(), c)).collect()
+}
+
+#[test]
+fn merged_idle_holder_of_a_recycled_id_is_continued() {
+    let t = CAPTURE_START;
+    let got = merged_entries(
+        "idle_holder",
+        &[
+            synthetic_elog_v4_ops(
+                7,
+                &[Announce("alpha", t), Ping(t + 1), Announce("beta", t + 5)],
+                &[],
+            ),
+            synthetic_elog_v4_ops(7, &[Announce("beta", t + 100), Ping(t + 101)], &[]),
+            synthetic_elog_v4_ops(7, &[Announce("beta", t + 200)], &[]),
+        ],
+    );
+    assert_eq!(got, entries(&[("alpha", 1), ("beta", 1)]));
+}
+
+#[test]
+fn merged_old_name_after_an_idle_holder_starts_a_new_entry() {
+    let t = CAPTURE_START;
+    let got = merged_entries(
+        "idle_return",
+        &[
+            synthetic_elog_v4_ops(
+                7,
+                &[Announce("alpha", t), Ping(t + 1), Announce("beta", t + 5)],
+                &[],
+            ),
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t + 100), Ping(t + 101)], &[]),
+        ],
+    );
+    assert_eq!(got, entries(&[("alpha", 1), ("beta", 0), ("alpha", 1)]));
+}
+
+#[test]
+fn merged_overlapping_session_files_keep_one_provider() {
+    // s2 opens after s1 but logs first.
+    let t = CAPTURE_START;
+    let got = merged_entries(
+        "overlap",
+        &[
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 50), Ping(t + 90)], &[]),
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t + 10), Ping(t + 20)], &[]),
+        ],
+    );
+    assert_eq!(got, entries(&[("alpha", 3)]));
 }
 
 #[test]

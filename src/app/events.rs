@@ -998,6 +998,7 @@ mod tests {
             schema_divergent_events: Vec::new(),
             schema_new_fields: Vec::new(),
             schema_id: None,
+            announced_ts: None,
             events,
         }
     }

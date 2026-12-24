@@ -183,6 +183,9 @@ pub struct Provider {
     pub schema_new_fields: Vec<String>,
     /// Schema id from this provider's announcement, when nonzero (v2+).
     pub schema_id: Option<[u8; SCHEMA_ID_LEN]>,
+    /// Timestamp of this provider's first in-band announcement (v4, or a
+    /// late v2/v3 provider); `None` for a header-table provider.
+    pub announced_ts: Option<u64>,
     /// Per-event record counts and sizes. Includes schema events the
     /// capture never recorded (`EventStat::defined_only`).
     pub events: Vec<EventStat>,

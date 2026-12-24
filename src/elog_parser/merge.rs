@@ -36,8 +36,8 @@
 //!    key on them. A pre-v4 rolled set carries the same table forward, so
 //!    ids that appear in more than one file must name the same provider.
 //!    v4 files announce providers in-band and the kernel recycles freed
-//!    ids, so there a provider continues whichever provider held its id
-//!    at its first event when the names match, and starts a new one
+//!    ids, so there a provider continues the entry that held its id when
+//!    it was announced if the names match, and starts a new one
 //!    otherwise.
 //!
 //! Both the ordering and the clock check work off event timestamps and
@@ -83,10 +83,19 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
     check_one_clock_domain(&captures)?;
 
     let drops = total_drop_counters(&captures);
+    // v4 files overlap and recycle ids, so their providers merge after
+    // the fold, across the whole set in announcement order.
+    let mut announced: Vec<Provider> = captures
+        .iter_mut()
+        .filter(|c| c.8.version >= 4)
+        .flat_map(|c| std::mem::take(&mut c.9))
+        .collect();
     let mut merged = captures.remove(0);
     for capture in captures {
         merge_into(&mut merged, capture)?;
     }
+    announced.sort_by_key(|p| p.announced_ts);
+    merge_announced_providers(&mut merged.9, announced);
     [
         merged.8.dropped,
         merged.8.user_dropped_full,
@@ -199,9 +208,7 @@ fn merge_into(dst: &mut ParsedCapture, src: ParsedCapture) -> Result<()> {
         d_schema,
     ) = dst;
 
-    // v4 announces providers in-band as the kernel recycles their ids.
-    let recycles_ids = s_info.version >= 4;
-    merge_providers(d_providers, s_providers, recycles_ids)?;
+    merge_providers(d_providers, s_providers)?;
     // The profiles are independent, so the big ones merge in parallel.
     join(
         || {
@@ -299,84 +306,86 @@ fn resort_sessions(sessions: &mut Sessions) {
     sessions.iter_mut().for_each(|(_, events)| sort_one(events));
 }
 
-fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>, recycles_ids: bool) -> Result<()> {
+fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<()> {
     for provider in src {
-        let Provider {
-            id,
-            name,
-            event_count,
-            first_ts,
-            last_ts,
-            session_count,
-            byte_size,
-            schema_name,
-            schema_event_count,
-            schema_divergent_events,
-            schema_new_fields,
-            schema_id,
-            events,
-        } = provider;
-
-        // A file can hold several providers under one recycled id, and
-        // a v4 id can be recycled between two files of the set, so a v4
-        // provider continues only the holder of its id at its first event,
-        // and only when name and schema both match.
-        let existing = if recycles_ids {
-            dst.iter()
-                .enumerate()
-                .filter(|(_, p)| p.id == id && (first_ts.is_none() || p.first_ts <= first_ts))
-                .max_by_key(|&(i, p)| (p.first_ts, i))
-                .filter(|(_, p)| p.name == name && p.schema_id == schema_id)
-                .map(|(i, _)| i)
-        } else {
-            dst.iter()
-                .position(|p| p.id == id && p.name == name)
-                .or_else(|| dst.iter().position(|p| p.id == id))
-        };
-        let Some(existing) = existing.map(|i| &mut dst[i]) else {
-            dst.push(Provider {
-                id,
-                name,
-                event_count,
-                first_ts,
-                last_ts,
-                session_count,
-                byte_size,
-                schema_name,
-                schema_event_count,
-                schema_divergent_events,
-                schema_new_fields,
-                schema_id,
-                events,
-            });
+        let Some(i) = dst
+            .iter()
+            .position(|p| p.id == provider.id && p.name == provider.name)
+            .or_else(|| dst.iter().position(|p| p.id == provider.id))
+        else {
+            dst.push(provider);
             continue;
         };
-
-        if existing.name != name {
+        if dst[i].name != provider.name {
             return Err(invalid(format!(
-                "captures are not from the same elog run: provider id {id} is {:?} in one file \
-                 and {name:?} in another. Open these files separately.",
-                existing.name,
+                "captures are not from the same elog run: provider id {} is {:?} in one file \
+                 and {:?} in another. Open these files separately.",
+                provider.id, dst[i].name, provider.name,
             )));
         }
-        existing.event_count += event_count;
-        existing.byte_size += byte_size;
-        // Sums the per-file counts, so a connection live across a roll
-        // boundary is counted once per file it appears in.
-        existing.session_count += session_count;
-        existing.first_ts = min_opt(existing.first_ts, first_ts);
-        existing.last_ts = max_opt(existing.last_ts, last_ts);
-        // A provider's schema is announced once per file, so the first
-        // file that resolved one describes the whole merged capture.
-        if existing.schema_name.is_none() {
-            existing.schema_name = schema_name;
-            existing.schema_event_count = schema_event_count;
-            existing.schema_divergent_events = schema_divergent_events;
-            existing.schema_new_fields = schema_new_fields;
-        }
-        merge_event_stats(&mut existing.events, events);
+        merge_provider(&mut dst[i], provider);
     }
     Ok(())
+}
+
+/// Merge v4 providers, sorted by announcement, into `dst`. The holder of
+/// an id is the entry announced last under it, and a provider continues
+/// that entry when its name and schema id match.
+fn merge_announced_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) {
+    let mut holder: FxHashMap<u16, usize> = FxHashMap::default();
+    for (i, p) in dst.iter().enumerate() {
+        holder.insert(p.id, i);
+    }
+    for provider in src {
+        let id = provider.id;
+        let held = holder
+            .get(&id)
+            .copied()
+            .filter(|&i| dst[i].name == provider.name && dst[i].schema_id == provider.schema_id);
+        match held {
+            Some(i) => merge_provider(&mut dst[i], provider),
+            None => {
+                holder.insert(id, dst.len());
+                dst.push(provider);
+            }
+        }
+    }
+}
+
+fn merge_provider(dst: &mut Provider, src: Provider) {
+    let Provider {
+        id: _,
+        name: _,
+        event_count,
+        first_ts,
+        last_ts,
+        session_count,
+        byte_size,
+        schema_name,
+        schema_event_count,
+        schema_divergent_events,
+        schema_new_fields,
+        schema_id: _,
+        announced_ts,
+        events,
+    } = src;
+    dst.event_count += event_count;
+    dst.byte_size += byte_size;
+    // Sums the per-file counts, so a connection live across a roll
+    // boundary is counted once per file it appears in.
+    dst.session_count += session_count;
+    dst.first_ts = min_opt(dst.first_ts, first_ts);
+    dst.last_ts = max_opt(dst.last_ts, last_ts);
+    dst.announced_ts = min_opt(dst.announced_ts, announced_ts);
+    // A provider's schema is announced once per file, so the first
+    // file that resolved one describes the whole merged capture.
+    if dst.schema_name.is_none() {
+        dst.schema_name = schema_name;
+        dst.schema_event_count = schema_event_count;
+        dst.schema_divergent_events = schema_divergent_events;
+        dst.schema_new_fields = schema_new_fields;
+    }
+    merge_event_stats(&mut dst.events, events);
 }
 
 fn merge_event_stats(dst: &mut Vec<EventStat>, src: Vec<EventStat>) {

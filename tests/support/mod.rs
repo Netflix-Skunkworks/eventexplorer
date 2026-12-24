@@ -3971,3 +3971,32 @@ pub fn synthetic_elog_v4_ping_seq(
     }
     out
 }
+
+/// One step of [`synthetic_elog_v4_ops`].
+pub enum V4Op<'a> {
+    /// Announce a provider under this name at this time.
+    Announce(&'a str, u64),
+    /// Log one `<NAME>_PING` at this time.
+    Ping(u64),
+}
+
+/// A closed v4 file on provider `pid` that runs `ops` in order, then a
+/// final `EVT_COUNTERS` of `drops` and the tail.
+pub fn synthetic_elog_v4_ops(pid: u16, ops: &[V4Op], drops: &[u64]) -> Vec<u8> {
+    let mut w = Writer::new();
+    for op in ops {
+        match *op {
+            V4Op::Announce(name, ts) => v4_ping_provider(&mut w, pid, name, ts),
+            V4Op::Ping(ts) => w.event(pid, 0, ts, 0x5000, 100, 300, &[0u8; 4]),
+        }
+    }
+    let mut counters = drops.to_vec();
+    counters.resize(4, 0);
+    counters.push(w.count);
+    let mut out = Vec::new();
+    v4_header(&mut out);
+    out.extend_from_slice(&w.events);
+    let len = v4_counters(&mut out, newest_ts(&w.events), &counters);
+    v4_tail(&mut out, len);
+    out
+}

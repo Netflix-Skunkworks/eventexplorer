@@ -444,6 +444,7 @@ fn parse_elog_from(
             schema_divergent_events: Vec::new(),
             schema_new_fields: Vec::new(),
             schema_id,
+            announced_ts: None,
             events: Vec::new(),
         });
         off += provider_row_size;
@@ -691,7 +692,8 @@ fn parse_elog_from(
         // above, then move past without counting either as a parsed or
         // skipped event.
         if event_id == EVT_PROVIDER_INFO || event_id == EVT_PROVIDER_BLOB {
-            elog_events.bump(event_id, event_length as u32, read_u64(raw, 8));
+            let ts = read_u64(raw, 8);
+            elog_events.bump(event_id, event_length as u32, ts);
             let payload_off = EVENT_HDR_SIZE;
             let payload_size = event_length - EVENT_HDR_SIZE;
             if payload_off + payload_size <= raw.len() {
@@ -726,6 +728,7 @@ fn parse_elog_from(
                                 schema_divergent_events: Vec::new(),
                                 schema_new_fields: Vec::new(),
                                 schema_id: None,
+                                announced_ts: None,
                                 events: Vec::new(),
                             });
                             provider_counts.push(0);
@@ -738,6 +741,7 @@ fn parse_elog_from(
                             idx
                         }
                     };
+                    providers[idx].announced_ts.get_or_insert(ts);
                     provider_kind.insert(pid, (kind, idx));
                     if is_v2 && sid != [0u8; SCHEMA_ID_LEN] {
                         providers[idx].schema_id.get_or_insert(sid);
@@ -2593,6 +2597,7 @@ fn push_synthetic_provider(
         schema_divergent_events: Vec::new(),
         schema_new_fields: Vec::new(),
         schema_id: None,
+        announced_ts: None,
         events: Vec::new(),
     };
     fill_provider_events(&mut provider, kind, acc, None, false, name_override);
