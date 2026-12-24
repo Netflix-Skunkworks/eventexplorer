@@ -336,6 +336,37 @@ fn merged_drop_counters_add_up_across_runs() {
     assert_eq!(fi.event_count, 8);
 }
 
+/// Writes each `(name, seq, drops, closed)` as a
+/// [`synthetic_elog_v4_ping_seq`] file on provider 5 and returns the
+/// merged drop counters.
+fn merged_drops(files: &[(&str, &[u64], &[u64], bool)]) -> [u64; 4] {
+    let paths: Vec<String> = files
+        .iter()
+        .map(|&(name, at, drops, closed)| {
+            let seq: Vec<(&str, u64)> = at.iter().map(|&dt| ("tcp", CAPTURE_START + dt)).collect();
+            let bytes = synthetic_elog_v4_ping_seq(5, &seq, drops, closed);
+            write_temp_elog(name, &bytes).to_string_lossy().into_owned()
+        })
+        .collect();
+    let fi = parse_elogs(&paths).expect("merge drop-counter files").8;
+    [
+        fi.dropped,
+        fi.user_dropped_full,
+        fi.user_dropped_prejoin,
+        fi.user_dropped_late,
+    ]
+}
+
+#[test]
+fn merged_drop_counters_follow_close_order() {
+    // Per-session files: s1 opens first and closes last.
+    let drops = merged_drops(&[
+        ("v4_session_1.elog", &[1, 100], &[50], true),
+        ("v4_session_2.elog", &[5], &[20], true),
+    ]);
+    assert_eq!(drops, [50, 0, 0, 0]);
+}
+
 #[test]
 fn v4_stream_segment_rebuilds_with_empty_seg_end() {
     let (stream, final_counters) = synthetic_elog_v4_stream(true);

@@ -97,15 +97,18 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
     Ok(merged)
 }
 
-/// The drop counters for time-ordered `captures`. Each file carries the
-/// subscription's cumulative counters, so within one run the latest value
-/// is the total; a counter that goes down marks a new run, and the run
-/// before it adds its final value. A file with every counter at zero
-/// (e.g. a v4 file whose writer never closed it) carries none.
+/// The drop counters for `captures`. Each file carries the subscription's
+/// cumulative counters as of its close, so the walk goes in close order
+/// (per-session files overlap) and within one run the latest value is the
+/// total; a counter that goes down marks a new run, and the run before it
+/// adds its final value. A file with every counter at zero (e.g. a v4
+/// file whose writer never closed it) carries none.
 fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
+    let mut by_close: Vec<&ParsedCapture> = captures.iter().collect();
+    by_close.sort_by_key(|c| c.8.capture_end);
     let mut done = [0u64; 4];
     let mut last = [0u64; 4];
-    for c in captures {
+    for c in by_close {
         let i = &c.8;
         let now = [
             i.dropped,
