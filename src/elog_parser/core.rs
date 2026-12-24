@@ -444,7 +444,6 @@ fn parse_elog_from(
             schema_divergent_events: Vec::new(),
             schema_new_fields: Vec::new(),
             schema_id,
-            announced_ts: None,
             events: Vec::new(),
         });
         off += provider_row_size;
@@ -704,16 +703,28 @@ fn parse_elog_from(
                     let mut sid = [0u8; SCHEMA_ID_LEN];
                     sid.copy_from_slice(&payload[34..34 + SCHEMA_ID_LEN]);
                     let kind = provider_kind_for_name(&name);
-                    // A recycled id under a new name or schema is a new provider.
-                    let same_schema = provider_schema_id.get(&pid).is_none_or(|old| *old == sid);
-                    let idx = match provider_kind.get(&pid) {
-                        Some((_, idx)) if providers[*idx].name == name && same_schema => *idx,
-                        known => {
-                            if known.is_some() {
-                                provider_schema_id.remove(&pid);
-                                schema_by_provider_id.remove(&pid);
-                                divergent.remove(&pid);
-                            }
+                    // v4 keys a provider on (id, name, schema id), so a
+                    // re-announce continues the entry it matches. Older
+                    // versions continue only the id's current holder.
+                    let holder = provider_kind.get(&pid).map(|&(_, idx)| idx);
+                    let found = if is_v4 {
+                        let key = Some(sid).filter(|s| *s != [0u8; SCHEMA_ID_LEN]);
+                        providers
+                            .iter()
+                            .position(|p| p.id == pid && p.name == name && p.schema_id == key)
+                    } else {
+                        let same_schema =
+                            provider_schema_id.get(&pid).is_none_or(|old| *old == sid);
+                        holder.filter(|&idx| providers[idx].name == name && same_schema)
+                    };
+                    if holder.is_some() && holder != found {
+                        provider_schema_id.remove(&pid);
+                        schema_by_provider_id.remove(&pid);
+                        divergent.remove(&pid);
+                    }
+                    let idx = match found {
+                        Some(idx) => idx,
+                        None => {
                             let idx = providers.len();
                             providers.push(Provider {
                                 id: pid,
@@ -728,7 +739,6 @@ fn parse_elog_from(
                                 schema_divergent_events: Vec::new(),
                                 schema_new_fields: Vec::new(),
                                 schema_id: None,
-                                announced_ts: None,
                                 events: Vec::new(),
                             });
                             provider_counts.push(0);
@@ -741,7 +751,6 @@ fn parse_elog_from(
                             idx
                         }
                     };
-                    providers[idx].announced_ts.get_or_insert(ts);
                     provider_kind.insert(pid, (kind, idx));
                     if is_v2 && sid != [0u8; SCHEMA_ID_LEN] {
                         providers[idx].schema_id.get_or_insert(sid);
@@ -973,6 +982,7 @@ fn parse_elog_from(
                         tid: thread_id,
                         session_id,
                         provider_id,
+                        provider: provider_idx,
                         event_id,
                         event_name: ev.name.clone(),
                         formatted,
@@ -2597,7 +2607,6 @@ fn push_synthetic_provider(
         schema_divergent_events: Vec::new(),
         schema_new_fields: Vec::new(),
         schema_id: None,
-        announced_ts: None,
         events: Vec::new(),
     };
     fill_provider_events(&mut provider, kind, acc, None, false, name_override);
@@ -2607,6 +2616,9 @@ fn push_synthetic_provider(
     provider.last_ts = provider.events.iter().filter_map(|e| e.last_ts).max();
     providers.push(provider);
 }
+
+/// The pseudo-provider holding `elog(1)`'s own bookkeeping records.
+pub const ELOG_PROVIDER_NAME: &str = "elog";
 
 fn attach_event_stats(
     providers: &mut Vec<Provider>,
@@ -2635,7 +2647,7 @@ fn attach_event_stats(
     }
     push_synthetic_provider(
         providers,
-        "elog".to_string(),
+        ELOG_PROVIDER_NAME.to_string(),
         ProviderKind::Other,
         elog_events,
         |id| {

@@ -166,6 +166,10 @@ blob section:
   stamped with `capture_start`, one `EVT_PROVIDER_INFO` (plus an
   `EVT_PROVIDER_BLOB` per new schema) each. Later providers are
   announced before their first event, as in version 3.
+- A provider is identified by its (`id`, `name`, `schema_id`): the
+  kernel recycles freed ids, and an announcement that matches an
+  earlier one, in the same file or any file of a merged set, continues
+  that provider.
 - The counters move to an `EVT_COUNTERS` event (`event_id ==
   0xFFFFFFFA`, provider 0, cpu 0, `session_id == u64::MAX`). Its payload
   is `u64` counters indexed like the v3 array, plus index 4

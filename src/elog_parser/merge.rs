@@ -36,9 +36,13 @@
 //!    key on them. A pre-v4 rolled set carries the same table forward, so
 //!    ids that appear in more than one file must name the same provider.
 //!    v4 files announce providers in-band and the kernel recycles freed
-//!    ids, so there a provider continues the entry that held its id when
-//!    it was announced if the name and the schema id both match, and
-//!    starts a new one otherwise.
+//!    ids, so a v4 provider is keyed on (id, name, schema id): every
+//!    announcement of that key, in any file, folds into one entry.
+//!
+//! Each [`GenericEvent`] names its entry by index into the provider
+//! table, which the parser assigns in band; the merge remaps those
+//! indices onto the merged table, so attribution never depends on file
+//! order or timestamps.
 //!
 //! Both the ordering and the clock check work off event timestamps and
 //! tolerate either header-anchor convention `elog` has used for rolled
@@ -75,27 +79,20 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
     if captures.is_empty() {
         return Err(invalid("no captures to merge".to_string()));
     }
-    // Order by first event rather than by header origin: a rolled file
-    // may repeat the first file's header anchor, which would tie (or
+    // Order by real start rather than header origin: an older rolled
+    // file may repeat the first file's header anchor, which would tie (or
     // invert, once the first file's backlog is trimmed off its origin)
     // while the event streams are plainly an hour apart.
     captures.sort_by_key(|c| capture_origin(&c.9, &c.8));
     check_one_clock_domain(&captures)?;
 
     let drops = total_drop_counters(&captures);
-    // v4 files overlap and recycle ids, so their providers merge after
-    // the fold, across the whole set in announcement order.
-    let mut announced: Vec<Provider> = captures
-        .iter_mut()
-        .filter(|c| c.8.version >= 4)
-        .flat_map(|c| std::mem::take(&mut c.9))
-        .collect();
+    let providers = merge_provider_tables(&mut captures)?;
     let mut merged = captures.remove(0);
     for capture in captures {
-        merge_into(&mut merged, capture)?;
+        merge_into(&mut merged, capture);
     }
-    announced.sort_by_key(|p| p.announced_ts);
-    merge_announced_providers(&mut merged.9, announced);
+    merged.9 = providers;
     [
         merged.8.dropped,
         merged.8.user_dropped_full,
@@ -130,9 +127,7 @@ fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
             if now == [0; 4] && i.event_count == 0 {
                 return None;
             }
-            // A v4 file re-announces its providers as it opens.
-            let opened = c.9.iter().filter_map(|p| p.announced_ts).min();
-            let start = min_opt(Some(capture_origin(&c.9, i)), opened).unwrap_or(0);
+            let start = capture_origin(&c.9, i);
             Some((start, i.capture_end.max(start), now))
         })
         .collect();
@@ -162,12 +157,19 @@ fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
     std::array::from_fn(|k| done[k] + last[k])
 }
 
-/// Where a capture's timeline really begins: the later of the parser's
-/// origin (the header anchor, trimmed past any drained backlog) and its
-/// first event. The two differ only when a rolled file repeats the first
-/// file's header anchor, in which case the events are the honest answer.
+/// Where a capture's timeline really begins: the parser's origin (the
+/// header anchor, trimmed past any drained backlog). A v4 header carries
+/// the file's own start. An older rolled file may repeat the first file's
+/// anchor, so there the first real event wins when it is later.
 pub fn capture_origin(providers: &[Provider], info: &FileInfo) -> u64 {
-    let first_event = providers.iter().filter_map(|p| p.first_ts).min();
+    if info.version >= 4 {
+        return info.capture_start;
+    }
+    let first_event = providers
+        .iter()
+        .filter(|p| p.name != ELOG_PROVIDER_NAME)
+        .filter_map(|p| p.first_ts)
+        .min();
     info.capture_start.max(first_event.unwrap_or(0))
 }
 
@@ -202,35 +204,10 @@ fn check_one_clock_domain(captures: &[ParsedCapture]) -> Result<()> {
     Ok(())
 }
 
-fn merge_into(dst: &mut ParsedCapture, src: ParsedCapture) -> Result<()> {
-    let (
-        s_sessions,
-        s_agg,
-        s_pace,
-        s_cpu,
-        s_if,
-        s_tcp,
-        s_ella,
-        s_nginx,
-        s_info,
-        s_providers,
-        s_schema,
-    ) = src;
-    let (
-        d_sessions,
-        d_agg,
-        d_pace,
-        d_cpu,
-        d_if,
-        d_tcp,
-        d_ella,
-        d_nginx,
-        d_info,
-        d_providers,
-        d_schema,
-    ) = dst;
+fn merge_into(dst: &mut ParsedCapture, src: ParsedCapture) {
+    let (s_sessions, s_agg, s_pace, s_cpu, s_if, s_tcp, s_ella, s_nginx, s_info, _, s_schema) = src;
+    let (d_sessions, d_agg, d_pace, d_cpu, d_if, d_tcp, d_ella, d_nginx, d_info, _, d_schema) = dst;
 
-    merge_providers(d_providers, s_providers)?;
     // The profiles are independent, so the big ones merge in parallel.
     join(
         || {
@@ -256,7 +233,6 @@ fn merge_into(dst: &mut ParsedCapture, src: ParsedCapture) -> Result<()> {
     );
     merge_schema(d_schema, s_schema);
     merge_file_info(d_info, s_info);
-    Ok(())
 }
 
 /// [`rayon::join`] on native targets; `a` then `b` on wasm.
@@ -328,13 +304,41 @@ fn resort_sessions(sessions: &mut Sessions) {
     sessions.iter_mut().for_each(|(_, events)| sort_one(events));
 }
 
-fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<()> {
+/// Fold every file's provider table into one and point each file's
+/// generic events at their merged entries. Pre-v4 tables go first, as
+/// they share one numbering; v4 providers then fold in by key.
+fn merge_provider_tables(captures: &mut [ParsedCapture]) -> Result<Vec<Provider>> {
+    let mut merged = Vec::new();
+    let mut maps: Vec<Vec<usize>> = vec![Vec::new(); captures.len()];
+    for (c, map) in captures.iter_mut().zip(&mut maps) {
+        if c.8.version < 4 {
+            *map = merge_providers(&mut merged, std::mem::take(&mut c.9))?;
+        }
+    }
+    for (c, map) in captures.iter_mut().zip(&mut maps) {
+        if c.8.version >= 4 {
+            *map = merge_keyed_providers(&mut merged, std::mem::take(&mut c.9));
+        }
+    }
+    for (c, map) in captures.iter_mut().zip(&maps) {
+        for e in &mut c.10.generic_events {
+            e.provider = map[e.provider];
+        }
+    }
+    Ok(merged)
+}
+
+/// Merge a pre-v4 table into `dst` by id; returns each source entry's
+/// merged index.
+fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<Vec<usize>> {
+    let mut map = Vec::with_capacity(src.len());
     for provider in src {
         let Some(i) = dst
             .iter()
             .position(|p| p.id == provider.id && p.name == provider.name)
             .or_else(|| dst.iter().position(|p| p.id == provider.id))
         else {
+            map.push(dst.len());
             dst.push(provider);
             continue;
         };
@@ -345,33 +349,33 @@ fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<()> {
                 provider.id, dst[i].name, provider.name,
             )));
         }
+        map.push(i);
         merge_provider(&mut dst[i], provider);
     }
-    Ok(())
+    Ok(map)
 }
 
-/// Merge v4 providers, sorted by announcement, into `dst`. The holder of
-/// an id is the entry announced last under it, and a provider continues
-/// that entry when its name and schema id match.
-fn merge_announced_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) {
-    let mut holder: FxHashMap<u16, usize> = FxHashMap::default();
-    for (i, p) in dst.iter().enumerate() {
-        holder.insert(p.id, i);
-    }
-    for provider in src {
-        let id = provider.id;
-        let held = holder
-            .get(&id)
-            .copied()
-            .filter(|&i| dst[i].name == provider.name && dst[i].schema_id == provider.schema_id);
-        match held {
-            Some(i) => merge_provider(&mut dst[i], provider),
-            None => {
-                holder.insert(id, dst.len());
-                dst.push(provider);
+/// Merge a v4 table into `dst`, folding each provider into the entry
+/// with its (id, name, schema id); returns each source entry's merged
+/// index.
+fn merge_keyed_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Vec<usize> {
+    src.into_iter()
+        .map(|provider| {
+            let found = dst.iter().position(|p| {
+                p.id == provider.id && p.name == provider.name && p.schema_id == provider.schema_id
+            });
+            match found {
+                Some(i) => {
+                    merge_provider(&mut dst[i], provider);
+                    i
+                }
+                None => {
+                    dst.push(provider);
+                    dst.len() - 1
+                }
             }
-        }
-    }
+        })
+        .collect()
 }
 
 fn merge_provider(dst: &mut Provider, src: Provider) {
@@ -388,7 +392,6 @@ fn merge_provider(dst: &mut Provider, src: Provider) {
         schema_divergent_events,
         schema_new_fields,
         schema_id: _,
-        announced_ts,
         events,
     } = src;
     dst.event_count += event_count;
@@ -398,7 +401,6 @@ fn merge_provider(dst: &mut Provider, src: Provider) {
     dst.session_count += session_count;
     dst.first_ts = min_opt(dst.first_ts, first_ts);
     dst.last_ts = max_opt(dst.last_ts, last_ts);
-    dst.announced_ts = min_opt(dst.announced_ts, announced_ts);
     // A provider's schema is announced once per file, so the first
     // file that resolved one describes the whole merged capture.
     if dst.schema_name.is_none() {

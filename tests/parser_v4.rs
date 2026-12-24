@@ -266,6 +266,52 @@ fn generic_events_name_the_provider_that_held_a_recycled_id() {
     );
 }
 
+#[test]
+fn v4_reannounced_provider_continues_its_entry() {
+    let t = CAPTURE_START;
+    let bytes = synthetic_elog_v4_ops(
+        7,
+        &[
+            Announce("alpha", t),
+            Ping(t + 1),
+            Announce("beta", t + 2),
+            Ping(t + 3),
+            Announce("alpha", t + 4),
+            Ping(t + 5),
+            Ping(t + 6),
+        ],
+        &[],
+    );
+    let v4 = parse(&bytes);
+    let counts: Vec<(&str, u64)> =
+        v4.9.iter()
+            .filter(|p| p.id == 7)
+            .map(|p| (p.name.as_str(), p.event_count))
+            .collect();
+    assert_eq!(counts, [("alpha", 3), ("beta", 1)]);
+    assert_eq!(
+        provider_event_names(&v4.9, 7),
+        [("alpha", vec!["ALPHA_PING"]), ("beta", vec!["BETA_PING"])]
+    );
+    let names: Vec<&str> = v4
+        .10
+        .generic_events
+        .iter()
+        .map(|e| e.event_name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["ALPHA_PING", "BETA_PING", "ALPHA_PING", "ALPHA_PING"]
+    );
+    let out = run_cli("v4_reannounced.elog", &bytes, &["generic"]);
+    let pnames: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("PING"))
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .collect();
+    assert_eq!(pnames, ["alpha", "beta", "alpha", "alpha"], "{out}");
+}
+
 /// Each provider entry on `id` with the names of its events.
 fn provider_event_names(providers: &[Provider], id: u16) -> Vec<(&str, Vec<&str>)> {
     providers
@@ -279,7 +325,7 @@ fn provider_event_names(providers: &[Provider], id: u16) -> Vec<(&str, Vec<&str>
 }
 
 #[test]
-fn merged_recycled_id_continues_only_its_holder_at_the_time() {
+fn merged_ping_pong_recycling_keeps_one_entry_per_provider() {
     let t = CAPTURE_START;
     let files: [&[(&str, u64)]; 2] = [
         &[("alpha", t), ("beta", t + 10)],
@@ -313,18 +359,10 @@ fn merged_recycled_id_continues_only_its_holder_at_the_time() {
         .filter(|p| p.id == 7)
         .map(|p| (p.name.as_str(), p.event_count))
         .collect();
-    assert_eq!(
-        entries,
-        [("alpha", 1), ("beta", 2), ("alpha", 1), ("beta", 1)]
-    );
+    assert_eq!(entries, [("alpha", 2), ("beta", 3)]);
     assert_eq!(
         provider_event_names(&merged.9, 7),
-        [
-            ("alpha", vec!["ALPHA_PING"]),
-            ("beta", vec!["BETA_PING"]),
-            ("alpha", vec!["ALPHA_PING"]),
-            ("beta", vec!["BETA_PING"]),
-        ]
+        [("alpha", vec!["ALPHA_PING"]), ("beta", vec!["BETA_PING"])]
     );
 }
 
@@ -432,7 +470,7 @@ fn merged_idle_holder_of_a_recycled_id_is_continued() {
 }
 
 #[test]
-fn merged_old_name_after_an_idle_holder_starts_a_new_entry() {
+fn merged_old_name_after_an_idle_holder_continues_its_entry() {
     let t = CAPTURE_START;
     let got = merged_entries(
         "idle_return",
@@ -445,21 +483,61 @@ fn merged_old_name_after_an_idle_holder_starts_a_new_entry() {
             synthetic_elog_v4_ops(7, &[Announce("alpha", t + 100), Ping(t + 101)], &[]),
         ],
     );
-    assert_eq!(got, entries(&[("alpha", 1), ("beta", 0), ("alpha", 1)]));
+    assert_eq!(got, entries(&[("alpha", 2), ("beta", 0)]));
 }
 
 #[test]
 fn merged_overlapping_session_files_keep_one_provider() {
-    // s2 opens after s1 but logs first.
+    // `-r -o` per-session files all open at the input start; s2 logs first.
     let t = CAPTURE_START;
     let got = merged_entries(
         "overlap",
         &[
             synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 50), Ping(t + 90)], &[]),
-            synthetic_elog_v4_ops(7, &[Announce("alpha", t + 10), Ping(t + 20)], &[]),
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 20)], &[]),
         ],
     );
     assert_eq!(got, entries(&[("alpha", 3)]));
+}
+
+#[test]
+fn review_overlap_tie_by_filename() {
+    // Per-session `-r -o` files: every snapshot stamped with the same
+    // capture_start.
+    let t = CAPTURE_START;
+    let got = merged_entries(
+        "review_tie",
+        &[
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 10)], &[]),
+            synthetic_elog_v4_ops(7, &[Announce("beta", t), Ping(t + 60)], &[]),
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 20)], &[]),
+        ],
+    );
+    assert_eq!(got, entries(&[("alpha", 2), ("beta", 1)]));
+}
+
+#[test]
+fn review_stale_snapshot_before_drained_late_bind() {
+    // file1 rolls at t+100: its opening snapshot still names alpha, and
+    // beta's late-bind announcement drains in after it, stamped t+99.
+    let t = CAPTURE_START;
+    let got = merged_entries(
+        "review_stale",
+        &[
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 1)], &[]),
+            synthetic_elog_v4_ops(
+                7,
+                &[
+                    Announce("alpha", t + 100),
+                    Announce("beta", t + 99),
+                    Ping(t + 105),
+                ],
+                &[],
+            ),
+            synthetic_elog_v4_ops(7, &[Announce("beta", t + 200), Ping(t + 201)], &[]),
+        ],
+    );
+    assert_eq!(got, entries(&[("alpha", 1), ("beta", 2)]));
 }
 
 #[test]
@@ -545,6 +623,34 @@ fn merged_drop_counters_take_the_max_of_overlapping_files() {
         .expect("merge overlapping session files")
         .8;
     assert_eq!(fi.dropped, 50);
+}
+
+#[test]
+fn merged_drop_spans_start_at_the_header_not_a_drained_announcement() {
+    // The second run opens at t+100; a late-bind announcement drained from
+    // its ring carries t+99, when the first file's last event landed.
+    let t = CAPTURE_START;
+    let paths: Vec<String> = [
+        synthetic_elog_v4_ops(5, &[Announce("tcp", t), Ping(t + 1), Ping(t + 99)], &[10]),
+        synthetic_elog_v4_ops(
+            5,
+            &[
+                Announce("tcp", t + 100),
+                Announce("udp", t + 99),
+                Ping(t + 105),
+            ],
+            &[4],
+        ),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, bytes)| {
+        let path = write_temp_elog(&format!("v4_drained_span_{i}.elog"), bytes);
+        path.to_string_lossy().into_owned()
+    })
+    .collect();
+    let fi = parse_elogs(&paths).expect("merge two runs").8;
+    assert_eq!(fi.dropped, 14);
 }
 
 #[test]

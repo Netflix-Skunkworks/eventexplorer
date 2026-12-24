@@ -3331,11 +3331,13 @@ fn v4_counters(out: &mut Vec<u8>, ts: u64, counters: &[u64]) -> u32 {
     w.events.len() as u32
 }
 
-fn v4_header(out: &mut Vec<u8>) {
+/// A v4 header for a file opened at monotonic `start`, on the same boot
+/// as every other fixture.
+fn v4_header(out: &mut Vec<u8>, start: u64) {
     out.extend_from_slice(b"ELOG");
     out.extend_from_slice(&4u32.to_le_bytes());
-    out.extend_from_slice(&CAPTURE_START.to_le_bytes());
-    out.extend_from_slice(&START_UTC_US.to_le_bytes());
+    out.extend_from_slice(&start.to_le_bytes());
+    out.extend_from_slice(&(START_UTC_US + start - CAPTURE_START).to_le_bytes());
 }
 
 fn v4_tail(out: &mut Vec<u8>, counters_length: u32) {
@@ -3368,7 +3370,7 @@ pub fn synthetic_elog_v4(drops: &[u64], tail: bool) -> (Vec<u8>, u64) {
         v4_info(&mut w, id, name, [0u8; 16], CAPTURE_START);
     }
     let mut out = Vec::new();
-    v4_header(&mut out);
+    v4_header(&mut out, CAPTURE_START);
     out.extend_from_slice(&w.events);
     out.extend_from_slice(&body.events);
     let mut counters = drops.to_vec();
@@ -3387,7 +3389,7 @@ pub fn synthetic_elog_v4(drops: &[u64], tail: bool) -> (Vec<u8>, u64) {
 pub fn synthetic_elog_v4_late_provider() -> (Vec<u8>, u64, u16) {
     let (w, late_session, late_pid) = late_provider_events(true);
     let mut out = Vec::new();
-    v4_header(&mut out);
+    v4_header(&mut out, CAPTURE_START);
     out.extend_from_slice(&w.events);
     let len = v4_counters(&mut out, newest_ts(&w.events), &[0, 0, 0, 0, 2]);
     v4_tail(&mut out, len);
@@ -3402,7 +3404,7 @@ pub fn synthetic_elog_v4_cpu_only_split_schema(n_samples: u64) -> Vec<u8> {
     v4_info(&mut w, CPU_PID, "cpu", [0u8; 16], CAPTURE_START);
     let body = cpu_only_split_schema_events(n_samples);
     let mut out = Vec::new();
-    v4_header(&mut out);
+    v4_header(&mut out, CAPTURE_START);
     out.extend_from_slice(&w.events);
     out.extend_from_slice(&body.events);
     let len = v4_counters(&mut out, newest_ts(&body.events), &[0, 0, 0, 0, body.count]);
@@ -3421,14 +3423,14 @@ pub fn synthetic_elog_v4_recycled_provider_id() -> (Vec<u8>, u16) {
         w.event(pid, 0, ts + i, 0x3000, 100, 300, &[0u8; 32]);
     }
     let mut out = Vec::new();
-    v4_header(&mut out);
+    v4_header(&mut out, CAPTURE_START);
     out.extend_from_slice(&w.events);
     let len = v4_counters(&mut out, newest_ts(&w.events), &[0, 0, 0, 0, 4]);
     v4_tail(&mut out, len);
     (out, pid)
 }
 
-/// A v4 file that announces `name` as provider `pid` at `ts`, then holds
+/// A v4 file opened at `ts` that announces `name` as provider `pid`, then holds
 /// `n` events on it, a final `EVT_COUNTERS` of `drops`, and the tail.
 pub fn synthetic_elog_v4_announced(
     pid: u16,
@@ -3446,7 +3448,7 @@ pub fn synthetic_elog_v4_announced(
     counters.resize(4, 0);
     counters.push(n);
     let mut out = Vec::new();
-    v4_header(&mut out);
+    v4_header(&mut out, ts);
     out.extend_from_slice(&w.events);
     let len = v4_counters(&mut out, newest_ts(&w.events), &counters);
     v4_tail(&mut out, len);
@@ -3481,7 +3483,7 @@ fn v4_ping_provider(w: &mut Writer, pid: u16, name: &str, ts: u64) {
 /// A v4 file from `w`'s events, with a final `EVT_COUNTERS` and the tail.
 fn v4_file(w: &Writer) -> Vec<u8> {
     let mut out = Vec::new();
-    v4_header(&mut out);
+    v4_header(&mut out, CAPTURE_START);
     out.extend_from_slice(&w.events);
     let len = v4_counters(&mut out, newest_ts(&w.events), &[0, 0, 0, 0, w.count]);
     v4_tail(&mut out, len);
@@ -3572,7 +3574,7 @@ pub fn synthetic_elog_v4_stream(seg_end: bool) -> (Vec<u8>, Vec<u64>) {
     let mut stream = b"ELSR\x01\x00\x00\x00".to_vec();
     elsr_record(&mut stream, ELSR_SEG_START, &0u64.to_le_bytes());
     let mut seg = Vec::new();
-    v4_header(&mut seg);
+    v4_header(&mut seg, CAPTURE_START);
     seg.extend_from_slice(&info.events);
     let mut written = 0u64;
     let mut final_counters = Vec::new();
@@ -3945,7 +3947,8 @@ pub fn synthetic_elog_nginx_schema(blob: &[u8], events: &[NginxSchemaEvent]) -> 
     out
 }
 
-/// A v4 file that announces each `(name, ts)` of `seq` as provider `pid`
+/// A v4 file opened at the first `ts` that announces each `(name, ts)`
+/// of `seq` as provider `pid`
 /// and logs one `<NAME>_PING` at `ts + 1`, then, when `closed`, a final
 /// `EVT_COUNTERS` of `drops` and the tail.
 pub fn synthetic_elog_v4_ping_seq(
@@ -3960,7 +3963,7 @@ pub fn synthetic_elog_v4_ping_seq(
         w.event(pid, 0, ts + 1, 0x5000, 100, 300, &[0u8; 4]);
     }
     let mut out = Vec::new();
-    v4_header(&mut out);
+    v4_header(&mut out, seq.first().map_or(CAPTURE_START, |&(_, ts)| ts));
     out.extend_from_slice(&w.events);
     if closed {
         let mut counters = drops.to_vec();
@@ -3980,8 +3983,9 @@ pub enum V4Op<'a> {
     Ping(u64),
 }
 
-/// A closed v4 file on provider `pid` that runs `ops` in order, then a
-/// final `EVT_COUNTERS` of `drops` and the tail.
+/// A closed v4 file on provider `pid`, opened at the first op's time,
+/// that runs `ops` in order, then a final `EVT_COUNTERS` of `drops` and
+/// the tail.
 pub fn synthetic_elog_v4_ops(pid: u16, ops: &[V4Op], drops: &[u64]) -> Vec<u8> {
     let mut w = Writer::new();
     for op in ops {
@@ -3993,8 +3997,12 @@ pub fn synthetic_elog_v4_ops(pid: u16, ops: &[V4Op], drops: &[u64]) -> Vec<u8> {
     let mut counters = drops.to_vec();
     counters.resize(4, 0);
     counters.push(w.count);
+    let start = match ops.first() {
+        Some(V4Op::Announce(_, ts) | V4Op::Ping(ts)) => *ts,
+        None => CAPTURE_START,
+    };
     let mut out = Vec::new();
-    v4_header(&mut out);
+    v4_header(&mut out, start);
     out.extend_from_slice(&w.events);
     let len = v4_counters(&mut out, newest_ts(&w.events), &counters);
     v4_tail(&mut out, len);
