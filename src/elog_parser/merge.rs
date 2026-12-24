@@ -23,22 +23,18 @@
 //! anchor as the shared origin and every stream re-ordered onto the
 //! joint axis.
 //!
-//! Two invariants make the merge safe, and [`merge_captures`] refuses
-//! the input when either fails rather than producing a plausible-looking
-//! nonsense timeline:
+//! Two rules make the merge safe:
 //!
 //! 1. **One clock domain.** `start_utc_us - capture_start` is the
 //!    monotonic-to-wall-clock offset — effectively a boot fingerprint.
 //!    Files from one `elog` run agree on it to the microsecond; files
-//!    from either side of a reboot disagree by the whole uptime.
-//! 2. **One provider numbering.** Provider ids are assigned per file, and
-//!    `TcpStateSample`/`EllaEvent`/`GenericEvent` and the profile maps
-//!    key on them. A pre-v4 rolled set carries the same table forward, so
-//!    ids that appear in more than one file must name the same provider,
-//!    and each entry folds into an earlier file's (id, name, schema id).
-//!    v4 files announce providers in-band and the kernel recycles freed
-//!    ids, so a v4 provider is keyed on (id, name, schema id): every
-//!    announcement of that key, in any file, folds into one entry.
+//!    from either side of a reboot disagree by the whole uptime, and
+//!    [`merge_captures`] refuses them rather than producing a
+//!    plausible-looking nonsense timeline.
+//! 2. **Providers keyed on (id, name, schema id).** The kernel recycles
+//!    freed ids, so a later file may name an id differently. A pre-v4
+//!    entry folds into an earlier file's entry with its key, and a v4
+//!    entry into any file's; an unmatched key starts a new entry.
 //!
 //! Each [`GenericEvent`] names its entry by index into the provider
 //! table, which the parser assigns in band; the merge remaps those
@@ -74,8 +70,8 @@ fn invalid(msg: String) -> std::io::Error {
 /// them. Input order doesn't matter — the captures are sorted onto the
 /// time axis by their own origins first.
 ///
-/// Errors when the captures don't belong to the same `elog` run: see the
-/// two invariants in the module docs.
+/// Errors when the captures span more than one clock domain: see the
+/// module docs.
 pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture> {
     if captures.is_empty() {
         return Err(invalid("no captures to merge".to_string()));
@@ -89,7 +85,7 @@ pub fn merge_captures(mut captures: Vec<ParsedCapture>) -> Result<ParsedCapture>
     let origin = capture_origin(&captures[0].9, &captures[0].8);
 
     let drops = total_drop_counters(&captures);
-    let providers = merge_provider_tables(&mut captures)?;
+    let providers = merge_provider_tables(&mut captures);
     let mut merged = captures.remove(0);
     for capture in captures {
         merge_into(&mut merged, capture);
@@ -314,12 +310,12 @@ fn resort_sessions(sessions: &mut Sessions) {
 /// Fold every file's provider table into one and point each file's
 /// generic events at their merged entries. Pre-v4 tables go first, as
 /// they share one numbering; v4 providers then fold in by key.
-fn merge_provider_tables(captures: &mut [ParsedCapture]) -> Result<Vec<Provider>> {
+fn merge_provider_tables(captures: &mut [ParsedCapture]) -> Vec<Provider> {
     let mut merged = Vec::new();
     let mut maps: Vec<Vec<usize>> = vec![Vec::new(); captures.len()];
     for (c, map) in captures.iter_mut().zip(&mut maps) {
         if c.8.version < 4 {
-            *map = merge_providers(&mut merged, std::mem::take(&mut c.9))?;
+            *map = merge_providers(&mut merged, std::mem::take(&mut c.9));
         }
     }
     for (c, map) in captures.iter_mut().zip(&mut maps) {
@@ -332,14 +328,15 @@ fn merge_provider_tables(captures: &mut [ParsedCapture]) -> Result<Vec<Provider>
             e.provider = map[e.provider];
         }
     }
-    Ok(merged)
+    merged
 }
 
 /// Merge a pre-v4 table into `dst`, folding each provider into an
-/// earlier file's entry with its (id, name, schema id); returns each
-/// source entry's merged index. A file's own entries stay apart, since
-/// a v2/v3 file may recycle an id in band.
-fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<Vec<usize>> {
+/// earlier file's entry with its (id, name, schema id) and starting a
+/// new entry otherwise; returns each source entry's merged index. A
+/// file's own entries stay apart, since a v2/v3 file may recycle an id
+/// in band.
+fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Vec<usize> {
     let base = dst.len();
     let mut map = Vec::with_capacity(src.len());
     for provider in src {
@@ -351,24 +348,10 @@ fn merge_providers(dst: &mut Vec<Provider>, src: Vec<Provider>) -> Result<Vec<us
             merge_provider(&mut dst[i], provider);
             continue;
         }
-        let same_name = earlier
-            .iter()
-            .any(|p| p.id == provider.id && p.name == provider.name);
-        let unknown = |p: &Provider| p.name == format!("provider_{}", p.id);
-        if let Some(other) = earlier
-            .iter()
-            .find(|p| p.id == provider.id && !same_name && !unknown(p) && !unknown(&provider))
-        {
-            return Err(invalid(format!(
-                "captures are not from the same elog run: provider id {} is {:?} in one file \
-                 and {:?} in another. Open these files separately.",
-                provider.id, other.name, provider.name,
-            )));
-        }
         map.push(dst.len());
         dst.push(provider);
     }
-    Ok(map)
+    map
 }
 
 /// Merge a v4 table into `dst`, folding each provider into the entry
@@ -1109,14 +1092,15 @@ mod tests {
         }
     }
 
-    /// An unknown id's synthetic entry sits beside the provider another
-    /// file's table names at that id.
+    /// Each name a pre-v4 id carries gets its own entry, and a later
+    /// file's matching name folds into it.
     #[test]
-    fn unknown_pre_v4_id_beside_a_named_one() {
+    fn pre_v4_id_keeps_an_entry_per_name() {
         let mut dst = Vec::new();
-        merge_providers(&mut dst, vec![provider(1, "provider_1")]).unwrap();
-        let map = merge_providers(&mut dst, vec![provider(1, "tcp")]).unwrap();
-        assert_eq!(map, [1]);
-        assert!(merge_providers(&mut dst, vec![provider(1, "udp")]).is_err());
+        merge_providers(&mut dst, vec![provider(1, "provider_1")]);
+        assert_eq!(merge_providers(&mut dst, vec![provider(1, "tcp")]), [1]);
+        assert_eq!(merge_providers(&mut dst, vec![provider(1, "udp")]), [2]);
+        assert_eq!(merge_providers(&mut dst, vec![provider(1, "tcp")]), [1]);
+        assert_eq!(dst[1].event_count, 2);
     }
 }

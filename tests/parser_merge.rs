@@ -233,32 +233,6 @@ fn rejects_captures_from_different_boots() {
     );
 }
 
-/// Provider ids are per-file, and the sample/event streams key on them,
-/// so a set that numbers providers differently can't be merged by id.
-#[test]
-fn rejects_conflicting_provider_tables() {
-    let first = write_temp_elog("merge_conflict_0.elog", &synthetic_elog_roll(0, 0, "tcp"));
-    let second = write_temp_elog(
-        "merge_conflict_1.elog",
-        &synthetic_elog_roll(1, HOUR_US, "cpu"),
-    );
-
-    let paths = vec![
-        first.to_string_lossy().into_owned(),
-        second.to_string_lossy().into_owned(),
-    ];
-    let err = parse_elogs(&paths).expect_err("must refuse conflicting provider tables");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("not from the same elog run"),
-        "error should name the cause, got: {msg}"
-    );
-    assert!(
-        msg.contains("provider id"),
-        "error should name the conflicting id, got: {msg}"
-    );
-}
-
 /// Overlapping spans (a set assembled by hand, or captures from two
 /// concurrent `elog` runs) still produce a correctly ordered timeline —
 /// the merge re-sorts rather than trusting the file boundaries.

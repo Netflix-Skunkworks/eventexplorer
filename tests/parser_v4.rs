@@ -486,6 +486,19 @@ fn merged_v3_files_with_an_in_band_recycle_keep_both_holders() {
 }
 
 #[test]
+fn merged_v3_file_recycling_an_id_under_a_new_name_starts_a_new_entry() {
+    let paths = merged_paths(
+        "v3_cross_file_recycle",
+        &[
+            synthetic_elog_v3_reannounced(CAPTURE_START, "alpha", [0; 16]),
+            synthetic_elog_v3_reannounced(CAPTURE_START + 10_000_000, "beta", [0; 16]),
+        ],
+    );
+    let merged = parse_elogs(&paths).expect("merge v3 files");
+    assert_eq!(id7(&merged.9), [("alpha", 3, false), ("beta", 1, false)]);
+}
+
+#[test]
 fn merged_v3_in_band_recycle_then_v4() {
     let paths = merged_paths(
         "v3_recycle_v4",
