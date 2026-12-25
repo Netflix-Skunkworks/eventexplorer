@@ -155,13 +155,14 @@ fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
     std::array::from_fn(|k| done[k] + last[k])
 }
 
-/// Where a capture's timeline really begins. A v4 file's live start
-/// skips its drained backlog, which may even be its header. An older rolled file may repeat the first file's anchor, so
-/// there the parser's origin (trimmed past any drained backlog) yields
-/// to the first real event when it is later.
+/// Where a capture's timeline really begins. A v4 header is a clock
+/// reading at or after the capture's start, so it is the origin. An
+/// older rolled file may repeat the first file's anchor, so there the
+/// parser's origin (trimmed past any drained backlog) yields to the
+/// first real event when it is later.
 pub fn capture_origin(providers: &[Provider], info: &FileInfo) -> u64 {
     if info.version >= 4 {
-        return info.live_start;
+        return info.header_capture_start;
     }
     let first_event = providers
         .iter()
@@ -1009,15 +1010,15 @@ fn merge_schema(dst: &mut SchemaCapture, src: SchemaCapture) {
 /// `dst` is the earlier capture, so it already holds the merged
 /// timeline's origin and the `start_utc_us` naming it (and any backlog
 /// trim that produced it); the later file extends the span and
-/// contributes its totals and backlog. The drop counters are cumulative, so [`merge_captures`] totals them across all files.
+/// contributes its totals and backlog. The drop counters are cumulative,
+/// so [`merge_captures`] totals them across all files.
 fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {
     let FileInfo {
         version,
         capture_start: _,
         header_capture_start: _,
         backlog_events,
-        backlog_start,
-        live_start: _,
+        backlog_span,
         start_utc_us: _,
         capture_end,
         event_count,
@@ -1036,12 +1037,8 @@ fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {
         dst.machine = machine;
     }
     dst.capture_end = dst.capture_end.max(capture_end);
-    if backlog_events > 0 {
-        if dst.backlog_events == 0 || backlog_start < dst.backlog_start {
-            dst.backlog_start = backlog_start;
-        }
-        dst.backlog_events += backlog_events;
-    }
+    dst.backlog_events += backlog_events;
+    dst.backlog_span = dst.backlog_span.max(backlog_span);
     dst.event_count += event_count;
     dst.parsed += parsed;
     dst.skipped_other_providers += skipped_other_providers;

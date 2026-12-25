@@ -975,50 +975,49 @@ fn unknown_version_is_rejected() {
     assert!(stderr.contains("version 5"), "{stderr}");
 }
 
-#[test]
-fn quiet_v4_file_starts_at_its_header() {
-    // Three early events and a 70 s gap look like drained backlog.
-    let t = CAPTURE_START;
-    let c = parse(&synthetic_elog_v4_ops(
+const HOST: &str = "11111111-2222-3333-4444-555555555555";
+
+/// A per-session file: its header is the clock at the first write, which
+/// is the MachineInfo, then one event that goes quiet for 90 s.
+fn quiet_session_file(t: u64) -> Vec<u8> {
+    synthetic_elog_v4_ops(
         7,
         &[
+            Machine(HOST, t),
             Announce("alpha", t),
-            Ping(t + 1),
-            Ping(t + 2),
-            Ping(t + 3),
-            Ping(t + 70_000_000),
-            Ping(t + 300_000_000),
+            Ping(t),
+            Ping(t + 90_000_000),
+            Ping(t + 91_000_000),
         ],
         &[],
-    ));
-    assert_eq!(c.8.capture_start, t);
-    assert_eq!(c.8.backlog_events, 0);
+    )
+}
+
+#[test]
+fn quiet_v4_file_starts_at_its_header() {
+    let fi = parse(&quiet_session_file(CAPTURE_START)).8;
+    assert_eq!(fi.capture_start, CAPTURE_START);
+    assert_eq!(fi.backlog_events, 0);
+    assert_eq!(fi.backlog_span, 0);
 }
 
 #[test]
 fn merged_quiet_session_file_keeps_the_earliest_origin() {
     let t = CAPTURE_START;
-    let paths = merged_paths(
-        "v4_quiet_origin",
+    let b = synthetic_elog_v4_ops(
+        7,
         &[
-            synthetic_elog_v4_ops(
-                7,
-                &[
-                    Announce("alpha", t),
-                    Ping(t + 1),
-                    Ping(t + 2),
-                    Ping(t + 3),
-                    Ping(t + 70_000_000),
-                    Ping(t + 300_000_000),
-                ],
-                &[],
-            ),
-            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 50)], &[]),
+            Machine(HOST, t + 10_000_000),
+            Announce("alpha", t + 10_000_000),
+            Ping(t + 10_000_001),
         ],
+        &[],
     );
+    let paths = merged_paths("v4_quiet_origin", &[b, quiet_session_file(t)]);
     let fi = parse_elogs(&paths).expect("merge session files").8;
     assert_eq!(fi.capture_start, t);
-    assert!(fi.sources.iter().all(|s| s.capture_start == t));
+    let names: Vec<&str> = fi.sources.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["v4_quiet_origin_1.elog", "v4_quiet_origin_0.elog"]);
 }
 
 const DAY_US: u64 = 86_400_000_000;
@@ -1100,15 +1099,19 @@ fn merged_drop_spans_ignore_backlog() {
     assert_eq!(fi.dropped, 8);
 }
 
+const HOUR_US: u64 = 3_600_000_000;
+
 #[test]
 fn v4_backlog_is_counted_without_moving_the_origin() {
+    // Two rings drain records a day and an hour old.
     let t = CAPTURE_START + 2 * DAY_US;
     let bytes = synthetic_elog_v4_ops(
         7,
         &[
+            Machine(HOST, t),
             Announce("alpha", t),
             Ping(t - DAY_US),
-            Ping(t - DAY_US + 5),
+            Ping(t - HOUR_US),
             Ping(t + 1_000),
         ],
         &[],
@@ -1116,21 +1119,19 @@ fn v4_backlog_is_counted_without_moving_the_origin() {
     let fi = parse(&bytes).8;
     assert_eq!(fi.capture_start, t);
     assert_eq!(fi.backlog_events, 2);
-    assert_eq!(fi.backlog_start, t - DAY_US);
+    assert_eq!(fi.backlog_span, DAY_US);
     let info = run_cli("v4_backlog_info.elog", &bytes, &["stats"]);
     assert!(
-        info.contains("backlog:         2 event(s) spanning 86400.001s before live start"),
+        info.contains("backlog:         2 event(s) spanning 86400.000s before capture start"),
         "{info}"
     );
-    assert!(info.contains("live start:      172801001000 us"), "{info}");
+    assert!(!info.contains("live start"), "{info}");
 }
 
 #[test]
 fn delivery_lag_is_not_backlog() {
-    // elog reads the header's clock when it writes the first event, so
-    // the first drained events are stamped a little before it.
     let t = CAPTURE_START + 2 * DAY_US;
-    let bytes = synthetic_elog_v4_ops(
+    let fi = parse(&synthetic_elog_v4_ops(
         7,
         &[
             Announce("alpha", t),
@@ -1139,51 +1140,30 @@ fn delivery_lag_is_not_backlog() {
             Ping(t + 5),
         ],
         &[],
-    );
-    let fi = parse(&bytes).8;
+    ))
+    .8;
+    assert_eq!(fi.capture_start, t);
     assert_eq!(fi.backlog_events, 0);
-    assert_eq!(fi.live_start, t);
+    assert_eq!(fi.backlog_span, 0);
 }
 
 #[test]
-fn rolled_file_opening_on_backlog_keeps_its_drops() {
-    // A rolled file starts at its first event, here a day-old record
-    // drained an hour after the first run ended.
+fn merged_backlog_sums_counts_and_keeps_the_oldest_span() {
+    // Only the later file has backlog, an hour older than its header.
     let t = CAPTURE_START + 2 * DAY_US;
-    let hour = 3_600_000_000;
-    let run2 = synthetic_elog_v4_ops(
-        7,
-        &[
-            Announce("alpha", t - DAY_US),
-            Ping(t - DAY_US),
-            Ping(t + hour + 1),
-        ],
-        &[3],
-    );
-    let alone = parse(&run2).8;
-    assert_eq!(alone.capture_start, t - DAY_US);
-    assert_eq!(alone.live_start, t + hour + 1);
-    assert_eq!(alone.backlog_events, 1);
-    let paths = merged_paths(
-        "v4_rolled_backlog_drops",
-        &[
-            run2,
-            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 1)], &[5]),
-        ],
-    );
-    let fi = parse_elogs(&paths).expect("merge two runs").8;
-    assert_eq!(fi.dropped, 8);
+    let a = synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 1)], &[]);
+    let b = |at: u64| {
+        synthetic_elog_v4_ops(
+            7,
+            &[Announce("alpha", at), Ping(at - HOUR_US), Ping(at + 1)],
+            &[],
+        )
+    };
+    let paths = merged_paths("v4_backlog_sum", &[a, b(t + 10_000_000), b(t + 20_000_000)]);
+    let fi = parse_elogs(&paths).expect("merge rolled files").8;
     assert_eq!(fi.capture_start, t);
-    assert_eq!(fi.backlog_events, 1);
-    assert_eq!(fi.backlog_start, t - DAY_US);
-    let names: Vec<&str> = fi.sources.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(
-        names,
-        [
-            "v4_rolled_backlog_drops_1.elog",
-            "v4_rolled_backlog_drops_0.elog"
-        ]
-    );
+    assert_eq!(fi.backlog_events, 2);
+    assert_eq!(fi.backlog_span, HOUR_US);
 }
 
 #[test]

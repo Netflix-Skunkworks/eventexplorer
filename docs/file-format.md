@@ -90,19 +90,18 @@ the provider's whole uptime, which shifts every wall-clock label the
 reader derives from it into the future and pads the front of the time
 axis with an interval that was never captured.
 
-EventExplorer recovers the live start by looking for the idle gap that
-separates the backlog from the streamed events — nothing at all is
-captured in between — and uses it as the origin
+Before version 4, EventExplorer recovers the live start by looking for
+the idle gap that separates the backlog from the streamed events —
+nothing at all is captured in between — and uses it as the origin
 (`effective_capture_start` in
-[`src/elog_parser/core.rs`](../src/elog_parser/core.rs)). The live start
-is the first event after the last gap of at least 60 s among the
-leading events, so backlog from rings of different ages is all skipped.
-`FileInfo` keeps the header value in `header_capture_start`, the live
-start in `live_start`, and reports the skipped events in
-`backlog_events` (the oldest at `backlog_start`); `elog_cli info` prints
-`live start` and `backlog` lines and the GUI a "Backlog (before live
-start)" row. Backlog events are still decoded — only the
-origin moves, so the identity records they carry apply as usual.
+[`src/elog_parser/core.rs`](../src/elog_parser/core.rs)). `FileInfo`
+keeps the header value in `header_capture_start` and reports the skipped
+events in `backlog_events`, and how far the oldest predates the origin
+in `backlog_span`; `elog_cli info` prints `live start` and `backlog`
+lines and the GUI a "Backlog (before capture start)" row. Backlog events
+are still decoded — only the origin moves, so the identity records they
+carry apply as usual. Version 4 needs no recovery; see
+[Version 4](#version-4-in-band-providers-counters-event-and-tail).
 
 The recovery needs the backlog to be visible in the file. On a rolled
 capture only the first file holds it: the rings are empty by the second
@@ -180,15 +179,17 @@ blob section:
   `FileInfo::event_count`). One closes every file; a stream segment also
   writes one before each `SEG_SYNC`. Values are cumulative, so the last
   one wins.
-- `capture_start` is the file's own start and stays the origin and UTC
-  anchor. Drained ring backlog is stamped at or before it: before it in
-  a single or per-session file, whose header is written with the first
-  event, and as the header itself in a rolled file that opens on a
-  backlog record. The gap rule above finds it, counting only events at
-  or before `capture_start`, so events stamped a little before the
-  header by delivery lag aren't backlog. A merged set takes the earliest
-  file's `capture_start` and `start_utc_us`, orders files and
-  drop-counter spans by `live_start`, and sums `backlog_events`.
+- `capture_start` is a clock reading at or after the capture's start:
+  in a single or per-session file, the clock when the first event is
+  written; in a rolled or stream file, the later of its first event's
+  timestamp and the capture's start. It is the origin, the UTC anchor,
+  and is never trimmed. Events stamped before it are delivery lag
+  (up to about 500 ms) or drained ring backlog (minutes to days).
+  `backlog_events` counts the events stamped more than 60 s before
+  `capture_start`, and `backlog_span` is how far the oldest predates
+  it. A merged set takes the earliest header's `capture_start` and
+  `start_utc_us`, orders files and drop-counter spans by header, sums
+  `backlog_events`, and keeps the largest `backlog_span`.
 - An 8-byte tail follows the final `EVT_COUNTERS`: `counters_length:u32`
   (that event's `event_length`) and ASCII `ELGE`.
 
