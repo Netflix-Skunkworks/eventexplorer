@@ -170,14 +170,21 @@ pub fn detect_sample_rates(
             _ => hz.round().max(1.0) as u32,
         }
     };
-    let mut window_hz = Vec::with_capacity(windows.len());
+    // Timeline points as (start_us, hz), one per window plus any restores.
+    let mut window_hz: Vec<(u64, u32)> = Vec::with_capacity(windows.len());
     let mut slower = 0usize;
     let mut faster = 0usize;
     for (i, ((w, hist, _), p)) in windows.iter().zip(&periods).enumerate() {
-        // Empty windows between two with samples break a run.
+        let start = if i == 0 { 0 } else { t0 + w * RATE_WINDOW_US };
+        // Empty windows between two with samples break a run, and end a
+        // faster window's rate where the next empty window begins.
         if i > 0 && windows[i - 1].0 + 1 != *w {
             slower = 0;
             faster = 0;
+            let hz = to_hz(period);
+            if window_hz.last().is_some_and(|&(_, last)| last != hz) {
+                window_hz.push((t0 + (windows[i - 1].0 + 1) * RATE_WINDOW_US, hz));
+            }
         }
         match *p {
             Some(p) if p < period / 1.1 => {
@@ -187,7 +194,7 @@ pub fn detect_sample_rates(
                     period = p;
                     faster = 0;
                 } else {
-                    window_hz.push(to_hz(p));
+                    window_hz.push((start, to_hz(p)));
                     continue;
                 }
             }
@@ -196,9 +203,9 @@ pub fn detect_sample_rates(
                 slower += 1;
                 if slower == SLOWER_WINDOWS {
                     period = p;
-                    let from = i + 1 - SLOWER_WINDOWS;
+                    let from = window_hz.len() + 1 - SLOWER_WINDOWS;
                     let hz = to_hz(period);
-                    window_hz[from..].fill(hz);
+                    window_hz[from..].iter_mut().for_each(|e| e.1 = hz);
                     slower = 0;
                 }
             }
@@ -207,13 +214,13 @@ pub fn detect_sample_rates(
                 faster = 0;
             }
         }
-        window_hz.push(to_hz(period));
+        window_hz.push((start, to_hz(period)));
     }
     let mut out: Vec<SampleRateSegment> = Vec::new();
-    for (i, (&hz, &(w, ..))) in window_hz.iter().zip(&windows).enumerate() {
+    for &(start_us, hz) in &window_hz {
         if out.last().is_none_or(|seg| seg.hz != hz) {
             out.push(SampleRateSegment {
-                start_us: if i == 0 { 0 } else { t0 + w * RATE_WINDOW_US },
+                start_us,
                 hz,
                 detected: Some(hz) != nominal,
             });
@@ -349,6 +356,19 @@ mod tests {
             .map(|r| (r.start_us, r.hz))
             .collect();
         assert_eq!(rates, vec![(0, 10), (DAY, 20)]);
+    }
+
+    #[test]
+    fn faster_window_before_gap_ends_at_gap() {
+        const HOUR: u64 = 3_600_000_000;
+        let mut samples = busy_cpu(0, 0, 30_000_000, 100_000);
+        samples.extend(busy_cpu(0, 30_000_000, 40_000_000, 50_000));
+        samples.extend(busy_cpu(0, 40_000_000 + HOUR, 70_000_000 + HOUR, 100_000));
+        let rates: Vec<(u64, u32)> = detect_sample_rates(&samples, Some(10))
+            .iter()
+            .map(|r| (r.start_us, r.hz))
+            .collect();
+        assert_eq!(rates, vec![(0, 10), (30_000_000, 20), (40_000_000, 10)]);
     }
 
     #[test]
