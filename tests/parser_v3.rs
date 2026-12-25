@@ -115,7 +115,8 @@ fn backlog_drained_after_a_live_first_event_keeps_a_sane_span() {
         file_info.header_capture_start,
         CAPTURE_START + 4_000_000_000
     );
-    assert_eq!(file_info.backlog_events, 1);
-    // The trimmed origin lands before the header; the span saturates.
-    assert_eq!(file_info.backlog_span, 0);
+    // The origin stays at the header; both earlier records are backlog.
+    assert_eq!(file_info.capture_start, file_info.header_capture_start);
+    assert_eq!(file_info.backlog_events, 2);
+    assert_eq!(file_info.backlog_span, 3_000_000_000);
 }

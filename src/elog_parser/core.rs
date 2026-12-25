@@ -170,6 +170,11 @@ fn effective_capture_start(header_start: u64, prefix: &[u64], total_events: usiz
     if gap < BACKLOG_GAP_MIN_US || live_idx > allowance {
         return (header_start, 0);
     }
+    // Pre-v4 `start_utc_us` names the header instant, so the origin never
+    // moves before it.
+    if sorted[live_idx] < header_start {
+        return (header_start, sorted.partition_point(|&t| t < header_start));
+    }
     (sorted[live_idx], live_idx)
 }
 
@@ -2271,7 +2276,8 @@ fn parse_elog_from(
         (capture_start, early_events, capture_start - earliest_ts)
     } else {
         let (start, n) = effective_capture_start(capture_start, &ts_probe, total_events);
-        (start, n, start.saturating_sub(capture_start))
+        let oldest = ts_probe.iter().copied().min().unwrap_or(start);
+        (start, n, if n > 0 { start - oldest } else { 0 })
     };
 
     if is_v4 {

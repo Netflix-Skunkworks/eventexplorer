@@ -94,7 +94,12 @@ Before version 4, EventExplorer recovers the live start by looking for
 the idle gap that separates the backlog from the streamed events —
 nothing at all is captured in between — and uses it as the origin
 (`effective_capture_start` in
-[`src/elog_parser/core.rs`](../src/elog_parser/core.rs)). `FileInfo`
+[`src/elog_parser/core.rs`](../src/elog_parser/core.rs)). The origin
+never moves before the header, which `start_utc_us` is tied to; when the
+gap falls before it, the header stays the origin and every earlier event
+is backlog. Only the largest gap is used, so when the header event is
+itself backlog and the backlog has two ages, the origin can land at the
+younger backlog instead of the live start. `FileInfo`
 keeps the header value in `header_capture_start` and reports the skipped
 events in `backlog_events`, and how far the oldest predates the origin
 in `backlog_span`; `elog_cli info` prints `live start` and `backlog`
