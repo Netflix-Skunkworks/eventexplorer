@@ -21,7 +21,10 @@
 mod support;
 
 use event_explorer::elog_parser::*;
-use support::{synthetic_elog_v3, synthetic_elog_v3_backlog_after_live_first_event, CAPTURE_START};
+use support::{
+    synthetic_elog_v3, synthetic_elog_v3_backlog_after_live_first_event,
+    synthetic_elog_v3_backlog_with_stragglers, CAPTURE_START,
+};
 
 #[test]
 fn v3_header_counters_decode_into_file_info() {
@@ -123,6 +126,17 @@ fn backlog_drained_after_a_live_first_event_keeps_a_sane_span() {
         CAPTURE_START + 4_000_000_000
     );
     // The origin stays at the header; both earlier records are backlog.
+    assert_eq!(file_info.capture_start, file_info.header_capture_start);
+    assert_eq!(file_info.backlog_events, 2);
+    assert_eq!(file_info.backlog_span, 3_000_000_000);
+}
+
+#[test]
+fn live_stragglers_before_the_header_are_not_backlog() {
+    let bytes = synthetic_elog_v3_backlog_with_stragglers(200);
+    let file_info = parse_elog_bytes_with_progress(&bytes, &LoadProgress::default())
+        .expect("parse v3 fixture")
+        .8;
     assert_eq!(file_info.capture_start, file_info.header_capture_start);
     assert_eq!(file_info.backlog_events, 2);
     assert_eq!(file_info.backlog_span, 3_000_000_000);

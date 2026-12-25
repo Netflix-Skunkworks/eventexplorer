@@ -4044,6 +4044,12 @@ pub fn synthetic_elog_v3_reannounced(start: u64, name: &str, schema: [u8; 16]) -
 /// A pre-v4 file whose header is a live first event, followed in file
 /// order by drained backlog from two rings, 3000 s and 1000 s older.
 pub fn synthetic_elog_v3_backlog_after_live_first_event() -> Vec<u8> {
+    synthetic_elog_v3_backlog_with_stragglers(0)
+}
+
+/// As [`synthetic_elog_v3_backlog_after_live_first_event`], plus
+/// `stragglers` live events stamped microseconds before the header.
+pub fn synthetic_elog_v3_backlog_with_stragglers(stragglers: u64) -> Vec<u8> {
     const S: u64 = 1_000_000;
     let off = 4000 * S;
     let h = CAPTURE_START + off;
@@ -4066,6 +4072,17 @@ pub fn synthetic_elog_v3_backlog_after_live_first_event() -> Vec<u8> {
         0,
         &p_if_info(100_000, 2),
     );
+    for i in 0..stragglers {
+        w.event(
+            IF_PID,
+            0,
+            h - stragglers + i,
+            VNET,
+            EVT_IF_INFO,
+            0,
+            &p_if_info(100_000, 2),
+        );
+    }
     finish_elog_at(
         w,
         &[(TCP_PID, "tcp"), (HPTS_PID, "hpts"), (IF_PID, "if")],

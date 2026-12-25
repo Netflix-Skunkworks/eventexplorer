@@ -171,9 +171,10 @@ fn effective_capture_start(header_start: u64, prefix: &[u64], total_events: usiz
         return (header_start, 0);
     }
     // Pre-v4 `start_utc_us` names the header instant, so the origin never
-    // moves before it.
+    // moves before it; backlog is then aged as in v4.
     if sorted[live_idx] < header_start {
-        return (header_start, sorted.partition_point(|&t| t < header_start));
+        let aged = header_start.saturating_sub(BACKLOG_AGE_US);
+        return (header_start, sorted.partition_point(|&t| t < aged));
     }
     (sorted[live_idx], live_idx)
 }
