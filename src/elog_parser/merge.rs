@@ -147,12 +147,12 @@ fn total_drop_counters(captures: &[ParsedCapture]) -> [u64; 4] {
     for (_, now) in segments {
         if now.iter().zip(&last).any(|(n, l)| n < l) {
             for k in 0..4 {
-                done[k] += last[k];
+                done[k] = done[k].saturating_add(last[k]);
             }
         }
         last = now;
     }
-    std::array::from_fn(|k| done[k] + last[k])
+    std::array::from_fn(|k| done[k].saturating_add(last[k]))
 }
 
 /// Where a capture's timeline really begins. A v4 header is a clock
@@ -1039,7 +1039,7 @@ fn merge_file_info(dst: &mut FileInfo, src: FileInfo) {
     dst.capture_end = dst.capture_end.max(capture_end);
     dst.backlog_events += backlog_events;
     dst.backlog_span = dst.backlog_span.max(backlog_span);
-    dst.event_count += event_count;
+    dst.event_count = dst.event_count.saturating_add(event_count);
     dst.parsed += parsed;
     dst.skipped_other_providers += skipped_other_providers;
     dst.sources.extend(sources);

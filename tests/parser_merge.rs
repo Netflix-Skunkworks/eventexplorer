@@ -352,3 +352,20 @@ fn merging_nothing_is_an_error() {
     let empty: Vec<String> = Vec::new();
     assert!(parse_elogs(&empty).is_err());
 }
+
+/// Corrupt COUNTERS can carry counts near `u64::MAX`; the merged totals
+/// saturate.
+#[test]
+fn huge_counters_saturate_when_merged() {
+    let mut captures: Vec<ParsedCapture> = rolled_set("huge_counters")
+        .iter()
+        .map(|p| parse_one(p))
+        .collect();
+    captures[0].8.event_count = u64::MAX;
+    for (c, dropped) in captures.iter_mut().zip([u64::MAX, 1, 2]) {
+        c.8.dropped = dropped;
+    }
+    let info = merge_captures(captures).expect("merge").8;
+    assert_eq!(info.event_count, u64::MAX);
+    assert_eq!(info.dropped, u64::MAX);
+}
