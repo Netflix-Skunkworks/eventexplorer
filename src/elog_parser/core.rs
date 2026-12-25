@@ -396,6 +396,13 @@ fn parse_elog_from(
             ));
         }
         let n = data.u32(off) as usize;
+        // Provider ids are u16, so more rows than that is corruption.
+        if n > 1 << 16 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Invalid provider count {n} in file"),
+            ));
+        }
         off += 4;
         n
     };

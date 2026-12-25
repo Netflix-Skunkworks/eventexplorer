@@ -108,10 +108,16 @@ fn v3_absurd_counter_count_is_rejected_outright() {
 }
 
 #[test]
-fn v3_absurd_provider_count_is_not_preallocated() {
+fn v3_absurd_provider_count_is_rejected() {
     let mut bytes = synthetic_elog_v3(&[1, 2, 3, 4]);
     bytes[68..72].copy_from_slice(&u32::MAX.to_le_bytes());
-    let _ = parse_elog_bytes_with_progress(&bytes, &LoadProgress::default());
+    bytes.resize(bytes.len() + (4 << 20), 0x41);
+    let err = parse_elog_bytes_with_progress(&bytes, &LoadProgress::default())
+        .expect_err("an absurd provider count must not parse");
+    assert!(
+        err.to_string().contains("Invalid provider count"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
