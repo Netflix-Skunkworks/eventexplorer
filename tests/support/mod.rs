@@ -2118,7 +2118,7 @@ pub fn write_temp_elog(name: &str, contents: &[u8]) -> PathBuf {
 
 /// Current `fanout_node` catalog: five-u32 `CHANNEL_COUNT` plus
 /// `CHANNEL_COUNT_TOTAL`, under provider name `name` (`fanout_node`, or
-/// `fanout` since corp/ella #699).
+/// `fanout` after ELLA renamed it).
 pub fn synthetic_elog_fanout_named(name: &str) -> Vec<u8> {
     let mut w = Writer::new();
     w.event(
@@ -2187,7 +2187,7 @@ pub fn synthetic_elog_ella_origin(fanout: &str, split: bool) -> Vec<u8> {
 }
 
 // `eventlog_gen.awk` blobs for ELLA's `fanout_node` schema and for the
-// `fanout` and `ella` schemas that replaced it (corp/ella #699).
+// `fanout` and `ella` schemas that replaced it in ELLA.
 pub const FANOUT_NODE_BLOB: &[u8] = include_bytes!("fanout_node_schema.edb");
 pub const FANOUT_BLOB: &[u8] = include_bytes!("fanout_schema.edb");
 pub const ELLA_BLOB: &[u8] = include_bytes!("ella_schema.edb");

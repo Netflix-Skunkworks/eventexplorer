@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Decode ELLA's `fanout` provider, which corp/ella #699 renamed from
+- Decode ELLA's `fanout` provider, which ELLA renamed from
   `fanout_node`, exactly as `fanout_node`. Together with the `ella`
   provider it feeds the same ELLA views as older captures.
 

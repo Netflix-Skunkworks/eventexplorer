@@ -390,7 +390,7 @@ fn cli_view(path: &std::path::Path, cmd: &str) -> String {
 }
 
 /// Captures carrying ELLA's real decode blobs: `fanout_node` before
-/// corp/ella #699, `fanout` and `ella` after. The hardcoded decoders
+/// ELLA renamed it, `fanout` and `ella` after. The hardcoded decoders
 /// validate against all three and the views match.
 #[test]
 fn ella_origin_blob_captures_match() {

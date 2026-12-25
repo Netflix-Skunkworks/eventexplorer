@@ -1138,7 +1138,7 @@ sum to slightly more than `usable`.
 ## fanout_node provider event-id catalog
 
 User-space Fanout node-layer provider from ELLA (`PROVIDER fanout_node`;
-captures since corp/ella #699 register it as `fanout`, older ones as
+captures since ELLA renamed it register it as `fanout`, older ones as
 `ella_relay`). `fanout` drops the events that moved to the `ella`
 provider (201, 250, 300, 301, 350) and the deprecated 100, 152 and 153.
 One EventLog session per channel, shared by both node sides and keyed by `(channel name, protocol
