@@ -78,13 +78,16 @@ pub struct FileInfo {
     /// span. Equal to [`Self::capture_start`] on a capture with no
     /// backlog.
     pub header_capture_start: u64,
-    /// Events that predate [`Self::capture_start`], i.e. drained
-    /// backlog: on a v4 file, events stamped before the header; before
-    /// v4, those the effective origin skipped over.
+    /// Drained backlog: the leading events [`Self::live_start`] skips.
     pub backlog_events: usize,
-    /// The oldest backlog event's timestamp; [`Self::capture_start`]
+    /// The oldest backlog event's timestamp; [`Self::header_capture_start`]
     /// when there is none.
     pub backlog_start: u64,
+    /// Where the live events start: the first event past the backlog, or
+    /// [`Self::header_capture_start`] when there is none. Before v4 this
+    /// is [`Self::capture_start`]; a v4 file keeps its header there as
+    /// the UTC anchor.
+    pub live_start: u64,
     pub start_utc_us: u64,
     /// Raw monotonic timestamp of the last event seen in the capture
     /// (the max across every event header, not just decoded ones).

@@ -4952,11 +4952,11 @@ impl EventExplorerApp {
                                             if fi.backlog_events > 0 {
                                                 row(
                                                     ui,
-                                                    "Backlog (before capture start)",
+                                                    "Backlog (before live start)",
                                                     format!(
                                                         "{} ({} event{})",
                                                         format_time_span(
-                                                            fi.capture_start
+                                                            fi.live_start
                                                                 .saturating_sub(fi.backlog_start)
                                                                 as f64
                                                                 / 1_000_000.0,

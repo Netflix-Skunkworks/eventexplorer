@@ -1119,10 +1119,71 @@ fn v4_backlog_is_counted_without_moving_the_origin() {
     assert_eq!(fi.backlog_start, t - DAY_US);
     let info = run_cli("v4_backlog_info.elog", &bytes, &["stats"]);
     assert!(
-        info.contains("backlog:         2 event(s) spanning 86400.000s before capture start"),
+        info.contains("backlog:         2 event(s) spanning 86400.001s before live start"),
         "{info}"
     );
-    assert!(!info.contains("live start"), "{info}");
+    assert!(info.contains("live start:      172801001000 us"), "{info}");
+}
+
+#[test]
+fn delivery_lag_is_not_backlog() {
+    // elog reads the header's clock when it writes the first event, so
+    // the first drained events are stamped a little before it.
+    let t = CAPTURE_START + 2 * DAY_US;
+    let bytes = synthetic_elog_v4_ops(
+        7,
+        &[
+            Announce("alpha", t),
+            Ping(t - 300),
+            Ping(t - 200),
+            Ping(t + 5),
+        ],
+        &[],
+    );
+    let fi = parse(&bytes).8;
+    assert_eq!(fi.backlog_events, 0);
+    assert_eq!(fi.live_start, t);
+}
+
+#[test]
+fn rolled_file_opening_on_backlog_keeps_its_drops() {
+    // A rolled file starts at its first event, here a day-old record
+    // drained an hour after the first run ended.
+    let t = CAPTURE_START + 2 * DAY_US;
+    let hour = 3_600_000_000;
+    let run2 = synthetic_elog_v4_ops(
+        7,
+        &[
+            Announce("alpha", t - DAY_US),
+            Ping(t - DAY_US),
+            Ping(t + hour + 1),
+        ],
+        &[3],
+    );
+    let alone = parse(&run2).8;
+    assert_eq!(alone.capture_start, t - DAY_US);
+    assert_eq!(alone.live_start, t + hour + 1);
+    assert_eq!(alone.backlog_events, 1);
+    let paths = merged_paths(
+        "v4_rolled_backlog_drops",
+        &[
+            run2,
+            synthetic_elog_v4_ops(7, &[Announce("alpha", t), Ping(t + 1)], &[5]),
+        ],
+    );
+    let fi = parse_elogs(&paths).expect("merge two runs").8;
+    assert_eq!(fi.dropped, 8);
+    assert_eq!(fi.capture_start, t);
+    assert_eq!(fi.backlog_events, 1);
+    assert_eq!(fi.backlog_start, t - DAY_US);
+    let names: Vec<&str> = fi.sources.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "v4_rolled_backlog_drops_1.elog",
+            "v4_rolled_backlog_drops_0.elog"
+        ]
+    );
 }
 
 #[test]
@@ -1139,10 +1200,11 @@ fn merge_refuses_files_from_different_machines() {
     let host_a = "11111111-2222-3333-4444-555555555555";
     let host_b = "66666666-7777-8888-9999-000000000000";
 
-    let paths = merged_paths(
-        "v4_two_hosts",
-        &[file(Some(host_a), t), file(Some(host_b), t + 10)],
-    );
+    // Another machine has its own boot time, so its UTC anchor differs.
+    let mut b = file(Some(host_b), t + 10);
+    let utc = u64::from_le_bytes(b[16..24].try_into().unwrap()) + 3_600_000_000;
+    b[16..24].copy_from_slice(&utc.to_le_bytes());
+    let paths = merged_paths("v4_two_hosts", &[file(Some(host_a), t), b]);
     let err = parse_elogs(&paths)
         .expect_err("files from two hosts")
         .to_string();

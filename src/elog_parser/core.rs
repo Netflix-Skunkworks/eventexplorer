@@ -153,21 +153,25 @@ const BACKLOG_MIN_ALLOWANCE: usize = 8;
 ///
 /// Recover the live start by looking for the idle gap between the two:
 /// backlog is a handful of records at the very front, then nothing at all
-/// until `elog` starts streaming.
-fn effective_capture_start(header_start: u64, prefix: &[u64], total_events: usize) -> (u64, usize) {
+/// until `elog` starts streaming. The live start follows the last such gap
+/// whose earlier side is at or before `latest_backlog`, so backlog drained
+/// from rings of different ages is all skipped. Returns the live start,
+/// the backlog event count, and the oldest backlog timestamp.
+fn effective_capture_start(
+    header_start: u64,
+    prefix: &[u64],
+    total_events: usize,
+    latest_backlog: u64,
+) -> (u64, usize, u64) {
     let mut sorted = prefix.to_vec();
     sorted.sort_unstable();
-    let Some((gap, live_idx)) = (1..sorted.len())
-        .map(|i| (sorted[i] - sorted[i - 1], i))
-        .max_by_key(|&(gap, _)| gap)
-    else {
-        return (header_start, 0);
-    };
     let allowance = ((total_events as f64 * BACKLOG_MAX_SHARE) as usize).max(BACKLOG_MIN_ALLOWANCE);
-    if gap < BACKLOG_GAP_MIN_US || live_idx > allowance {
-        return (header_start, 0);
+    match (1..sorted.len()).rev().find(|&i| {
+        sorted[i - 1] <= latest_backlog && sorted[i] - sorted[i - 1] >= BACKLOG_GAP_MIN_US
+    }) {
+        Some(i) if i <= allowance => (sorted[i], i, sorted[0]),
+        _ => (header_start, 0, header_start),
     }
-    (sorted[live_idx], live_idx)
 }
 
 /// Initial `Vec` capacity for one TCP session: the capture's average
@@ -660,9 +664,6 @@ fn parse_elog_from(
     // Leading event timestamps, in file order, for `effective_capture_start`.
     let mut ts_probe: Vec<u64> = Vec::with_capacity(BACKLOG_PROBE_EVENTS);
     let mut total_events: usize = 0;
-    // Events stamped before the header's capture_start, and the oldest.
-    let mut early_events: usize = 0;
-    let mut earliest_ts = capture_start;
     let mut machine_info: Option<MachineInfo> = None;
 
     let mut last_counters: Option<[u64; COUNTER_KNOWN]> = None;
@@ -854,10 +855,6 @@ fn parse_elog_from(
             last_event_ts = timestamp;
         }
         total_events += 1;
-        if timestamp < capture_start {
-            early_events += 1;
-            earliest_ts = earliest_ts.min(timestamp);
-        }
         if ts_probe.len() < BACKLOG_PROBE_EVENTS {
             ts_probe.push(timestamp);
         }
@@ -2261,14 +2258,12 @@ fn parse_elog_from(
         split_schema,
     );
 
-    // A v4 header's capture_start is the file's own start; backlog
-    // drained from a provider's ring is stamped before it.
-    let (effective_start, backlog_events, backlog_start) = if is_v4 {
-        (capture_start, early_events, earliest_ts)
-    } else {
-        let (start, n) = effective_capture_start(capture_start, &ts_probe, total_events);
-        (start, n, capture_start)
-    };
+    // A v4 header's capture_start is the file's own start and stays the
+    // UTC anchor; its backlog is stamped at or before it.
+    let latest_backlog = if is_v4 { capture_start } else { u64::MAX };
+    let (live_start, backlog_events, backlog_start) =
+        effective_capture_start(capture_start, &ts_probe, total_events, latest_backlog);
+    let effective_start = if is_v4 { capture_start } else { live_start };
 
     if is_v4 {
         if let Some(c) = tail_counters.or(last_counters) {
@@ -2282,6 +2277,7 @@ fn parse_elog_from(
         header_capture_start: capture_start,
         backlog_events,
         backlog_start,
+        live_start,
         start_utc_us,
         capture_end: last_event_ts,
         event_count: counters[COUNTER_EVENTS],
@@ -2837,6 +2833,12 @@ mod tests {
 
     const S: u64 = 1_000_000;
 
+    /// [`effective_capture_start`] before v4: the live start and backlog count.
+    fn live_start(header_start: u64, prefix: &[u64], total_events: usize) -> (u64, usize) {
+        let (start, n, _) = effective_capture_start(header_start, prefix, total_events, u64::MAX);
+        (start, n)
+    }
+
     /// A body of live events, one per second starting at `start`.
     fn body(start: u64, n: u64) -> Vec<u64> {
         (0..n).map(|i| start + i * S).collect()
@@ -2845,17 +2847,14 @@ mod tests {
     #[test]
     fn a_dense_capture_keeps_its_header_origin() {
         let prefix = body(500 * S, 200);
-        assert_eq!(effective_capture_start(500 * S, &prefix, 200), (500 * S, 0));
+        assert_eq!(live_start(500 * S, &prefix, 200), (500 * S, 0));
     }
 
     #[test]
     fn a_leading_registration_record_moves_the_origin_past_the_gap() {
         let mut prefix = vec![10 * S];
         prefix.extend(body(1500 * S, 200));
-        assert_eq!(
-            effective_capture_start(10 * S, &prefix, 100_000),
-            (1500 * S, 1)
-        );
+        assert_eq!(live_start(10 * S, &prefix, 100_000), (1500 * S, 1));
     }
 
     /// The probe sees events in file order, which `elog(1)`'s merge only
@@ -2865,20 +2864,14 @@ mod tests {
         let mut prefix = body(1500 * S, 50);
         prefix.swap(0, 7);
         prefix.insert(3, 10 * S);
-        assert_eq!(
-            effective_capture_start(10 * S, &prefix, 100_000),
-            (1500 * S, 1)
-        );
+        assert_eq!(live_start(10 * S, &prefix, 100_000), (1500 * S, 1));
     }
 
     #[test]
     fn a_gap_under_the_floor_is_left_alone() {
         let mut prefix = vec![10 * S];
         prefix.extend(body(59 * S, 200));
-        assert_eq!(
-            effective_capture_start(10 * S, &prefix, 100_000),
-            (10 * S, 0)
-        );
+        assert_eq!(live_start(10 * S, &prefix, 100_000), (10 * S, 0));
     }
 
     /// A quiet opening *phase* holding a real share of the capture is data,
@@ -2887,13 +2880,38 @@ mod tests {
     fn a_substantial_leading_phase_is_left_alone() {
         let mut prefix = body(10 * S, 100);
         prefix.extend(body(1500 * S, 100));
-        assert_eq!(effective_capture_start(10 * S, &prefix, 1_000), (10 * S, 0));
+        assert_eq!(live_start(10 * S, &prefix, 1_000), (10 * S, 0));
+    }
+
+    #[test]
+    fn backlog_of_two_ages_is_all_skipped() {
+        let mut prefix = vec![10 * S, 5000 * S];
+        prefix.extend(body(9000 * S, 200));
+        assert_eq!(live_start(10 * S, &prefix, 100_000), (9000 * S, 2));
+    }
+
+    /// Lagging events stamped just before a v4 header aren't backlog, and
+    /// a gap after the header isn't either.
+    #[test]
+    fn v4_backlog_ends_at_the_header() {
+        let mut prefix = vec![1000 * S - 300, 1000 * S - 200];
+        prefix.extend(body(1000 * S, 3));
+        prefix.extend(body(1100 * S, 200));
+        assert_eq!(
+            effective_capture_start(1000 * S, &prefix, 100_000, 1000 * S),
+            (1000 * S, 0, 1000 * S)
+        );
+        prefix.insert(0, 10 * S);
+        assert_eq!(
+            effective_capture_start(1000 * S, &prefix, 100_000, 1000 * S),
+            (1000 * S - 300, 1, 10 * S)
+        );
     }
 
     #[test]
     fn a_single_event_capture_keeps_its_header_origin() {
-        assert_eq!(effective_capture_start(10 * S, &[10 * S], 1), (10 * S, 0));
-        assert_eq!(effective_capture_start(10 * S, &[], 0), (10 * S, 0));
+        assert_eq!(live_start(10 * S, &[10 * S], 1), (10 * S, 0));
+        assert_eq!(live_start(10 * S, &[], 0), (10 * S, 0));
     }
 
     fn push_u16(out: &mut Vec<u8>, v: u16) {

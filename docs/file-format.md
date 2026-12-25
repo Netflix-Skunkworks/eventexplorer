@@ -94,11 +94,14 @@ EventExplorer recovers the live start by looking for the idle gap that
 separates the backlog from the streamed events — nothing at all is
 captured in between — and uses it as the origin
 (`effective_capture_start` in
-[`src/elog_parser/core.rs`](../src/elog_parser/core.rs)). `FileInfo`
-keeps the header value in `header_capture_start` and reports the skipped
-events in `backlog_events` (the oldest at `backlog_start`); `elog_cli
-info` prints `live start` and `backlog` lines and the GUI a "Backlog
-(before capture start)" row. Backlog events are still decoded — only the
+[`src/elog_parser/core.rs`](../src/elog_parser/core.rs)). The live start
+is the first event after the last gap of at least 60 s among the
+leading events, so backlog from rings of different ages is all skipped.
+`FileInfo` keeps the header value in `header_capture_start`, the live
+start in `live_start`, and reports the skipped events in
+`backlog_events` (the oldest at `backlog_start`); `elog_cli info` prints
+`live start` and `backlog` lines and the GUI a "Backlog (before live
+start)" row. Backlog events are still decoded — only the
 origin moves, so the identity records they carry apply as usual.
 
 The recovery needs the backlog to be visible in the file. On a rolled
@@ -177,10 +180,15 @@ blob section:
   `FileInfo::event_count`). One closes every file; a stream segment also
   writes one before each `SEG_SYNC`. Values are cumulative, so the last
   one wins.
-- `capture_start` is the file's own start and stays the origin. Drained
-  ring backlog is stamped before it; `backlog_events` counts those
-  events. A merged set takes the earliest header's `capture_start` and
-  `start_utc_us`, and orders files and drop-counter spans by header.
+- `capture_start` is the file's own start and stays the origin and UTC
+  anchor. Drained ring backlog is stamped at or before it: before it in
+  a single or per-session file, whose header is written with the first
+  event, and as the header itself in a rolled file that opens on a
+  backlog record. The gap rule above finds it, counting only events at
+  or before `capture_start`, so events stamped a little before the
+  header by delivery lag aren't backlog. A merged set takes the earliest
+  file's `capture_start` and `start_utc_us`, orders files and
+  drop-counter spans by `live_start`, and sums `backlog_events`.
 - An 8-byte tail follows the final `EVT_COUNTERS`: `counters_length:u32`
   (that event's `event_length`) and ASCII `ELGE`.
 
