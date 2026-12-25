@@ -137,33 +137,28 @@ pub fn detect_sample_rates(
     let t0 = first.ts;
     let max_cpu = samples.iter().map(|s| s.cpu).max().unwrap_or(0) as usize;
     let mut last = vec![u64::MAX; max_cpu + 1];
-    let mut windows: Vec<GapHist> = vec![GapHist::default()];
-    let mut counts: Vec<u32> = vec![0];
+    // Only windows holding samples, as (window index, gaps, gap count).
+    let mut windows: Vec<(u64, GapHist, u32)> = Vec::new();
     for s in samples {
-        let w = (s.ts.saturating_sub(t0) / RATE_WINDOW_US) as usize;
-        // Fewer samples than windows: the rest are corrupt far-future stamps.
-        if w >= samples.len() {
-            break;
-        }
-        if w >= windows.len() {
-            windows.resize_with(w + 1, GapHist::default);
-            counts.resize(w + 1, 0);
+        let w = s.ts.saturating_sub(t0) / RATE_WINDOW_US;
+        if windows.last().is_none_or(|&(lw, ..)| lw != w) {
+            windows.push((w, GapHist::default(), 0));
         }
         let prev = std::mem::replace(&mut last[s.cpu as usize], s.ts);
         if prev == u64::MAX || s.ts <= prev || s.ts - prev > MAX_GAP_US {
             continue;
         }
         let gap = s.ts - prev;
-        let e = windows[w].entry(gap_bucket(gap)).or_insert((0, 0));
+        let (_, hist, n) = windows.last_mut().unwrap();
+        let e = hist.entry(gap_bucket(gap)).or_insert((0, 0));
         e.0 += 1;
         e.1 += gap;
-        counts[w] += 1;
+        *n += 1;
     }
 
     let periods: Vec<Option<f64>> = windows
         .iter()
-        .zip(&counts)
-        .map(|(h, &n)| window_period(h, n))
+        .map(|(_, h, n)| window_period(h, *n))
         .collect();
     let Some(mut period) = periods.iter().flatten().copied().next() else {
         return SampleRateSegment::uniform(nominal);
@@ -178,7 +173,12 @@ pub fn detect_sample_rates(
     let mut window_hz = Vec::with_capacity(windows.len());
     let mut slower = 0usize;
     let mut faster = 0usize;
-    for (i, (hist, p)) in windows.iter().zip(&periods).enumerate() {
+    for (i, ((w, hist, _), p)) in windows.iter().zip(&periods).enumerate() {
+        // Empty windows between two with samples break a run.
+        if i > 0 && windows[i - 1].0 + 1 != *w {
+            slower = 0;
+            faster = 0;
+        }
         match *p {
             Some(p) if p < period / 1.1 => {
                 slower = 0;
@@ -210,14 +210,10 @@ pub fn detect_sample_rates(
         window_hz.push(to_hz(period));
     }
     let mut out: Vec<SampleRateSegment> = Vec::new();
-    for (i, &hz) in window_hz.iter().enumerate() {
+    for (i, (&hz, &(w, ..))) in window_hz.iter().zip(&windows).enumerate() {
         if out.last().is_none_or(|seg| seg.hz != hz) {
             out.push(SampleRateSegment {
-                start_us: if i == 0 {
-                    0
-                } else {
-                    t0 + i as u64 * RATE_WINDOW_US
-                },
+                start_us: if i == 0 { 0 } else { t0 + w * RATE_WINDOW_US },
                 hz,
                 detected: Some(hz) != nominal,
             });
@@ -341,5 +337,30 @@ mod tests {
             detect_sample_rates(&corrupt, Some(10)),
             detect_sample_rates(&samples, Some(10))
         );
+    }
+
+    #[test]
+    fn merged_files_a_day_apart_keep_both_rates() {
+        const DAY: u64 = 86_400_000_000;
+        let mut samples = busy_cpu(0, 0, 30_000_000, 100_000);
+        samples.extend(busy_cpu(0, DAY, DAY + 30_000_000, 50_000));
+        let rates: Vec<(u64, u32)> = detect_sample_rates(&samples, Some(10))
+            .iter()
+            .map(|r| (r.start_us, r.hz))
+            .collect();
+        assert_eq!(rates, vec![(0, 10), (DAY, 20)]);
+    }
+
+    #[test]
+    fn corrupt_zero_stamp_does_not_stop_detection() {
+        const START: u64 = 30 * 86_400_000_000;
+        let mut samples = busy_cpu(0, 0, 1, 1);
+        samples.extend(busy_cpu(0, START, START + 60_000_000, 50_000));
+        assert_eq!(samples.len(), 1201);
+        let rates: Vec<(u64, u32)> = detect_sample_rates(&samples, Some(10))
+            .iter()
+            .map(|r| (r.start_us, r.hz))
+            .collect();
+        assert_eq!(rates, vec![(0, 20)]);
     }
 }
