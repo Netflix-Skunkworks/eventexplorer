@@ -105,6 +105,13 @@ fn v3_absurd_counter_count_is_rejected_outright() {
 }
 
 #[test]
+fn v3_absurd_provider_count_is_not_preallocated() {
+    let mut bytes = synthetic_elog_v3(&[1, 2, 3, 4]);
+    bytes[68..72].copy_from_slice(&u32::MAX.to_le_bytes());
+    let _ = parse_elog_bytes_with_progress(&bytes, &LoadProgress::default());
+}
+
+#[test]
 fn backlog_drained_after_a_live_first_event_keeps_a_sane_span() {
     let bytes = synthetic_elog_v3_backlog_after_live_first_event();
     let progress = LoadProgress::default();

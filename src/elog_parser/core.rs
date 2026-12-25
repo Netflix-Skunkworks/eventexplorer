@@ -399,7 +399,7 @@ fn parse_elog_from(
         n
     };
 
-    let mut providers = Vec::with_capacity(prov_count);
+    let mut providers = Vec::new();
     // A capture can register several providers that share a name — most
     // notably one "tcp" provider per loaded TCP stack, each with its own
     // id. Map every provider id to its kind (for event routing) and its

@@ -141,6 +141,10 @@ pub fn detect_sample_rates(
     let mut counts: Vec<u32> = vec![0];
     for s in samples {
         let w = (s.ts.saturating_sub(t0) / RATE_WINDOW_US) as usize;
+        // Fewer samples than windows: the rest are corrupt far-future stamps.
+        if w >= samples.len() {
+            break;
+        }
         if w >= windows.len() {
             windows.resize_with(w + 1, GapHist::default);
             counts.resize(w + 1, 0);
@@ -326,5 +330,16 @@ mod tests {
             SampleRateSegment::uniform(Some(10))
         );
         assert!(detect_sample_rates(&[], None).is_empty());
+    }
+
+    #[test]
+    fn far_future_sample_is_ignored() {
+        let samples = busy_cpu(0, 0, 30_000_000, 100_000);
+        let mut corrupt = samples.clone();
+        corrupt.extend(busy_cpu(0, u64::MAX - 1, u64::MAX, 1));
+        assert_eq!(
+            detect_sample_rates(&corrupt, Some(10)),
+            detect_sample_rates(&samples, Some(10))
+        );
     }
 }
