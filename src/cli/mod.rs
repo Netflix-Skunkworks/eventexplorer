@@ -411,7 +411,7 @@ pub fn run() {
     }
     if file_info.backlog_events > 0 {
         println!(
-            "  backlog:         {} event(s) spanning {:.3}s before capture start",
+            "  backlog:         {} event(s), oldest {:.3}s before its file's start",
             file_info.backlog_events,
             file_info.backlog_span as f64 / 1_000_000.0,
         );

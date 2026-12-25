@@ -182,6 +182,10 @@ before its own output:
 - `dropped` is what the kernel reported as dropped at capture time.
 - Each provider line's `first` / `last` are that provider's first and last
   event timestamps, in seconds relative to `capture_start`.
+- `backlog:` appears only when the file holds drained ring backlog
+  (see [file-format.md](file-format.md#drained-ring-backlog)). Its age
+  is measured from that file's own start; a merged set shows the oldest
+  of any file.
 - The `cpu_samples:` line appears only when the capture has cpu-provider
   data.
 - `cpu_symbols:` and `cpu_kernel:` appear only for captures produced

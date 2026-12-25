@@ -1122,7 +1122,7 @@ fn v4_backlog_is_counted_without_moving_the_origin() {
     assert_eq!(fi.backlog_span, DAY_US);
     let info = run_cli("v4_backlog_info.elog", &bytes, &["stats"]);
     assert!(
-        info.contains("backlog:         2 event(s) spanning 86400.000s before capture start"),
+        info.contains("backlog:         2 event(s), oldest 86400.000s before its file's start"),
         "{info}"
     );
     assert!(!info.contains("live start"), "{info}");

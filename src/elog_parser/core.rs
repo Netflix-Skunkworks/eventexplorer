@@ -2271,7 +2271,7 @@ fn parse_elog_from(
         (capture_start, early_events, capture_start - earliest_ts)
     } else {
         let (start, n) = effective_capture_start(capture_start, &ts_probe, total_events);
-        (start, n, start - capture_start)
+        (start, n, start.saturating_sub(capture_start))
     };
 
     if is_v4 {

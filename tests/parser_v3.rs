@@ -21,7 +21,7 @@
 mod support;
 
 use event_explorer::elog_parser::*;
-use support::synthetic_elog_v3;
+use support::{synthetic_elog_v3, synthetic_elog_v3_backlog_after_live_first_event, CAPTURE_START};
 
 #[test]
 fn v3_header_counters_decode_into_file_info() {
@@ -102,4 +102,20 @@ fn v3_absurd_counter_count_is_rejected_outright() {
         err.to_string().contains("Invalid header counter count"),
         "unexpected error: {err}"
     );
+}
+
+#[test]
+fn backlog_drained_after_a_live_first_event_keeps_a_sane_span() {
+    let bytes = synthetic_elog_v3_backlog_after_live_first_event();
+    let progress = LoadProgress::default();
+    let file_info = parse_elog_bytes_with_progress(&bytes, &progress)
+        .expect("parse v3 fixture")
+        .8;
+    assert_eq!(
+        file_info.header_capture_start,
+        CAPTURE_START + 4_000_000_000
+    );
+    assert_eq!(file_info.backlog_events, 1);
+    // The trimmed origin lands before the header; the span saturates.
+    assert_eq!(file_info.backlog_span, 0);
 }

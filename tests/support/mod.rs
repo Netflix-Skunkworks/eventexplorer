@@ -4040,3 +4040,36 @@ pub fn synthetic_elog_v3_reannounced(start: u64, name: &str, schema: [u8; 16]) -
     out.extend_from_slice(&w.events);
     out
 }
+
+/// A pre-v4 file whose header is a live first event, followed in file
+/// order by drained backlog from two rings, 3000 s and 1000 s older.
+pub fn synthetic_elog_v3_backlog_after_live_first_event() -> Vec<u8> {
+    const S: u64 = 1_000_000;
+    let off = 4000 * S;
+    let h = CAPTURE_START + off;
+    let mut w = roll_events(0, off);
+    w.event(
+        IF_PID,
+        0,
+        h - 3000 * S,
+        VNET,
+        EVT_IF_INFO,
+        0,
+        &p_if_info(100_000, 2),
+    );
+    w.event(
+        IF_PID,
+        0,
+        h - 1000 * S,
+        VNET,
+        EVT_IF_INFO,
+        0,
+        &p_if_info(100_000, 2),
+    );
+    finish_elog_at(
+        w,
+        &[(TCP_PID, "tcp"), (HPTS_PID, "hpts"), (IF_PID, "if")],
+        h,
+        START_UTC_US + off,
+    )
+}

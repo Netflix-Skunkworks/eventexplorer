@@ -4952,7 +4952,7 @@ impl EventExplorerApp {
                                             if fi.backlog_events > 0 {
                                                 row(
                                                     ui,
-                                                    "Backlog (before capture start)",
+                                                    "Backlog (before its file's start)",
                                                     format!(
                                                         "{} ({} event{})",
                                                         format_time_span(

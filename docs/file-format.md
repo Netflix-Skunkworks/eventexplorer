@@ -98,7 +98,7 @@ nothing at all is captured in between — and uses it as the origin
 keeps the header value in `header_capture_start` and reports the skipped
 events in `backlog_events`, and how far the oldest predates the origin
 in `backlog_span`; `elog_cli info` prints `live start` and `backlog`
-lines and the GUI a "Backlog (before capture start)" row. Backlog events
+lines and the GUI a "Backlog (before its file's start)" row. Backlog events
 are still decoded — only the origin moves, so the identity records they
 carry apply as usual. Version 4 needs no recovery; see
 [Version 4](#version-4-in-band-providers-counters-event-and-tail).
@@ -189,7 +189,8 @@ blob section:
   `capture_start`, and `backlog_span` is how far the oldest predates
   it. A merged set takes the earliest header's `capture_start` and
   `start_utc_us`, orders files and drop-counter spans by header, sums
-  `backlog_events`, and keeps the largest `backlog_span`.
+  `backlog_events`, and keeps the largest `backlog_span`, still measured
+  from its own file's header.
 - An 8-byte tail follows the final `EVT_COUNTERS`: `counters_length:u32`
   (that event's `event_length`) and ASCII `ELGE`.
 
